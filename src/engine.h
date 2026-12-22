@@ -19,6 +19,10 @@ struct AudioData {
     void buildPeaks();
 };
 std::shared_ptr<AudioData> loadAudio(const std::string& path, int sr, std::string* err = nullptr);
+struct sf_private_tag;
+sf_private_tag* openAudioFile(const std::string& path, int sr, std::string* err);  // for writing; format from the extension
+bool useRustMedia();  // Rust export and import (src/media.cpp) are built in and not switched off
+std::shared_ptr<AudioData> convertAudio(const std::vector<float>& raw, size_t frames, int channels, int fileRate, int sr);
 bool writeAudio(const std::string& path, const std::vector<float>& L, const std::vector<float>& R, int sr,
                 std::string* err = nullptr);
 
@@ -105,6 +109,7 @@ public:
     double songEnd();                                // beats
     void prepareTrack(Track& t);
     bool exportMix(const std::string& path, std::string* err);
+    bool exportFast(const std::string& path, std::string* err);  // same result, on several CPU cores
     void renderOffline(std::vector<float>& L, std::vector<float>& R, double tailSec);
     void audioCallback(const float* in, float* out, int n);
     // Loop preview: plays clip 0 of the given track in a loop, independent of the transport. nullptr stops it.
@@ -112,6 +117,8 @@ public:
     bool auditioning() { return (bool)audTrack; }
 
 private:
+    struct FastExport;
+    bool stemOnly = false;  // renders its tracks without the master section, for exportFast
     struct LiveEv { int pitch; float vel; bool on; int track; int kind; };  // kind 0 note, 1 sustain pedal, 2 pitch bend
     bool sustainDown = false;
     bool sustained[128] = {false};

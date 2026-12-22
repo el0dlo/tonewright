@@ -1,0 +1,15 @@
+[package]
+name = "tonewright-media"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.73"
+license = "MIT"
+description = "Fast audio export and import for Tonewright Studio"
+
+[lib]
+name = "tonewright_media"
+crate-type = ["staticlib"]
+
+[profile.release]
+codegen-units = 1
+panic = "abort"

@@ -2,12 +2,16 @@
 #include "ui.h"
 #include <QApplication>
 #include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QMouseEvent>
 #include <QTabWidget>
 #include <QThread>
+#include <algorithm>
 #include <alsa/asoundlib.h>
 #include <cmath>
 #include <cstdio>
+#include <sndfile.h>
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { fails++; fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -25,6 +29,63 @@ static void drag(QWidget* w, QPoint a, QPoint b) {
 static void pump(Engine& e, int frames) {
     std::vector<float> in(512 * 2, 0.25f), out(512 * 2);
     for (int done = 0; done < frames; done += 256) e.audioCallback(in.data(), out.data(), 256);
+}
+
+// The Rust export and import must give exactly the same result as the C++ versions.
+static void checkFastMedia() {
+    int failed = fails;
+    if (!useRustMedia()) { fprintf(stderr, "fast media: not built in, skipped\n"); return; }
+    QTemporaryDir dir;
+    auto file = [&](const char* n) { return (dir.path() + "/" + n).toStdString(); };
+    auto bytes = [](const std::string& p) { QFile f(QString::fromStdString(p)); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); };
+    // opening files: other sample rates, mono and stereo, tiny and long enough to use several cores
+    for (int rate : {48000, 44100, 96000}) for (int ch : {1, 2}) for (size_t frames : {3, 200000}) {
+        std::vector<float> raw(frames * ch);
+        for (size_t i = 0; i < raw.size(); i++) raw[i] = 0.7f * std::sin(i * 0.013f + (i % ch));
+        std::string p = file("in.wav");
+        SF_INFO info{}; info.samplerate = rate; info.channels = ch; info.format = SF_FORMAT_WAV | SF_FORMAT_FLOAT;
+        SNDFILE* f = sf_open(p.c_str(), SFM_WRITE, &info);
+        CHECK(f); if (!f) return;
+        sf_writef_float(f, raw.data(), (sf_count_t)frames); sf_close(f);
+        auto fast = loadAudio(p, 48000);
+        CHECK(fast); if (!fast) return;
+        AudioData a = *fast; fast.reset();  // drops it from the cache, so the next call reads the file again
+        qputenv("TONEWRIGHT_MEDIA", "cpp"); auto b = loadAudio(p, 48000); qunsetenv("TONEWRIGHT_MEDIA");
+        CHECK(b && a.L == b->L && a.R == b->R && a.pmin == b->pmin && a.pmax == b->pmax);
+    }
+    // exporting: mute, solo, audio regions and effects. Synths start with random phases that carry on from one
+    // export to the next, so every comparison begins with a new project.
+    std::string e;
+    auto build = [&](Studio& s, int round) {
+        s.newProject(true);
+        for (auto& t : s.eng.proj.tracks) {
+            std::vector<Clip> keep;
+            for (Clip& c : t->clips) if (keep.empty()) { c.start = 0; c.len = std::min(c.len, 3.0); keep.push_back(c); }
+            t->clips = keep;
+        }
+        auto t = std::make_unique<Track>(); t->type = Track::Audio; t->name = "Audio";
+        Clip c; c.audio = loadAudio(file("in.wav"), 48000); c.start = 1; c.len = 2;
+        t->clips.push_back(c); s.eng.proj.tracks.push_back(std::move(t));
+        if (round == 1) s.eng.proj.tracks[1]->mute = true;
+        if (round == 2) { s.eng.proj.tracks.front()->solo = true; s.eng.proj.tracks.back()->solo = true; }
+        s.dirty = false;
+    };
+    for (int round = 0; round < 3; round++) {
+        Studio s, old;
+        build(s, round); build(old, round);
+        std::vector<Track*> before; for (auto& t : s.eng.proj.tracks) before.push_back(t.get());
+        CHECK(s.eng.exportMix(file("fast.wav"), &e));
+        std::vector<Track*> after; for (auto& t : s.eng.proj.tracks) after.push_back(t.get());
+        CHECK(before == after && !s.eng.offline.load() && !s.eng.playing.load());
+        qputenv("TONEWRIGHT_MEDIA", "cpp"); CHECK(old.eng.exportMix(file("slow.wav"), &e)); qunsetenv("TONEWRIGHT_MEDIA");
+        QByteArray a = bytes(file("fast.wav")), b = bytes(file("slow.wav"));
+        CHECK(a.size() > 100000 && a == b);
+    }
+    Studio s; build(s, 0);
+    size_t n = s.eng.proj.tracks.size();
+    for (const char* x : {"x.flac", "x.ogg"}) { CHECK(s.eng.exportMix(file(x), &e)); auto d = loadAudio(file(x), 48000); CHECK(d && d->frames() > 48000 && *std::max_element(d->pmax.begin(), d->pmax.end()) > 0.05f); }
+    CHECK(!s.eng.exportMix("/nonexistent/x.wav", &e) && !e.empty() && s.eng.proj.tracks.size() == n && s.eng.proj.tracks[0]);
+    if (fails == failed) fprintf(stderr, "fast media: same results as the C++ code\n");
 }
 
 int runSelfTest(MainWindow& win, Studio& st, const QString& audioFile) {
@@ -143,7 +204,8 @@ int runSelfTest(MainWindow& win, Studio& st, const QString& audioFile) {
     st.eng.seek(0); st.togglePlay(); pump(st.eng, 96000); st.togglePlay();
 
     // save / load round trip
-    QString path = QDir::tempPath() + "/tonewright-selftest.twproj", err;
+    QTemporaryDir saveDir;  // its own folder, so several self-tests can run at once
+    QString path = saveDir.path() + "/song.twproj", err;
     QByteArray a = st.serialize();
     CHECK(st.save(path, &err));
     st.newProject(true); ev();
@@ -296,6 +358,7 @@ int runSelfTest(MainWindow& win, Studio& st, const QString& audioFile) {
     }
     st.newProject(true); ev();
     st.dirty = false;
+    checkFastMedia();
     fprintf(stderr, fails ? "SELFTEST: %d FAILURES\n" : "SELFTEST: all checks passed\n", fails);
     return fails ? 1 : 0;
 }

@@ -7,7 +7,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/el0dlo/tonewright"
 license=('MIT')
 depends=('qt6-base' 'portaudio' 'libsndfile' 'alsa-lib' 'hicolor-icon-theme')
-makedepends=('cmake')
+makedepends=('cmake' 'rust')
 optdepends=('pipewire-alsa: audio through PipeWire' 'pipewire-jack: low-latency audio through PipeWire')
 options=('!debug')
 

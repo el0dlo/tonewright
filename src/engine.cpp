@@ -45,6 +45,15 @@ std::shared_ptr<AudioData> loadAudio(const std::string& path, int sr, std::strin
     std::vector<float> raw((size_t)info.frames * info.channels);
     sf_count_t got = sf_readf_float(f, raw.data(), info.frames);
     sf_close(f);
+#ifdef TONEWRIGHT_RUST
+    if (useRustMedia()) {
+        auto d = convertAudio(raw, (size_t)got, info.channels, info.samplerate, sr);
+        d->path = path;
+        std::lock_guard<std::mutex> lk(cm);
+        cache[path] = d;
+        return d;
+    }
+#endif
     int ch = info.channels;
     std::vector<float> l((size_t)got), r((size_t)got);
     for (sf_count_t i = 0; i < got; i++) { l[i] = raw[i * ch]; r[i] = ch > 1 ? raw[i * ch + 1] : raw[i * ch]; }
@@ -72,7 +81,16 @@ std::shared_ptr<AudioData> loadAudio(const std::string& path, int sr, std::strin
     return d;
 }
 
-bool writeAudio(const std::string& path, const std::vector<float>& L, const std::vector<float>& R, int sr, std::string* err) {
+bool useRustMedia() {
+#ifdef TONEWRIGHT_RUST
+    const char* v = getenv("TONEWRIGHT_MEDIA");
+    return !(v && !strcmp(v, "cpp"));
+#else
+    return false;
+#endif
+}
+
+SNDFILE* openAudioFile(const std::string& path, int sr, std::string* err) {
     SF_INFO info; std::memset(&info, 0, sizeof(info));
     info.samplerate = sr; info.channels = 2;
     auto ends = [&](const char* e) { size_t n = strlen(e); return path.size() >= n && strcasecmp(path.c_str() + path.size() - n, e) == 0; };
@@ -80,7 +98,13 @@ bool writeAudio(const std::string& path, const std::vector<float>& L, const std:
     else if (ends(".ogg")) info.format = SF_FORMAT_OGG | SF_FORMAT_VORBIS;
     else info.format = SF_FORMAT_WAV | SF_FORMAT_PCM_24;
     SNDFILE* f = sf_open(path.c_str(), SFM_WRITE, &info);
-    if (!f) { if (err) *err = sf_strerror(nullptr); return false; }
+    if (!f && err) *err = sf_strerror(nullptr);
+    return f;
+}
+
+bool writeAudio(const std::string& path, const std::vector<float>& L, const std::vector<float>& R, int sr, std::string* err) {
+    SNDFILE* f = openAudioFile(path, sr, err);
+    if (!f) return false;
     std::vector<float> il(L.size() * 2);
     for (size_t i = 0; i < L.size(); i++) { il[i * 2] = L[i]; il[i * 2 + 1] = R[i]; }
     sf_count_t w = sf_writef_float(f, il.data(), (sf_count_t)L.size());
@@ -298,6 +322,7 @@ void Engine::renderBlock(const float* in, int n) {
         t.peakR.store(std::max(t.peakR.load(std::memory_order_relaxed), pr), std::memory_order_relaxed);
     }
 
+    if (stemOnly) { posFrame += n; return; }
     if (audTrack && audTrack->inst && !audTrack->clips.empty() && !offline.load()) {
         Track& t = *audTrack;
         const Clip& c = t.clips[0];
@@ -492,6 +517,9 @@ void Engine::renderOffline(std::vector<float>& L, std::vector<float>& R, double 
 }
 
 bool Engine::exportMix(const std::string& path, std::string* err) {
+#ifdef TONEWRIGHT_RUST
+    if (useRustMedia()) return exportFast(path, err);
+#endif
     std::vector<float> L, R;
     renderOffline(L, R, 3.0);
     if (L.empty()) { if (err) *err = "The project is empty"; return false; }

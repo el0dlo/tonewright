@@ -11,3 +11,4 @@
 # editors
 .vscode/
 *.swp
+/rust/target/

@@ -34,7 +34,7 @@ packs to install.
 | ✏️ **Editing** | Timeline with move, resize, loop, split and duplicate; piano roll with quantize; undo and redo. |
 | 🥁 **MIDI controllers** | Plug in and play, with velocity, sustain pedal and pitch bend. Assign 16 pads in two banks, eight knobs and a joystick with **Learn**. |
 | 🎶 **Smart pads** | Pads play drum hits on drum kits and chords or notes on everything else, or load a ready-made layout. |
-| 💾 **Export** | WAV, FLAC or Ogg Vorbis, also from the command line. |
+| 💾 **Export** | WAV, FLAC or Ogg Vorbis, rendered on several CPU cores, also from the command line. |
 
 ## Screenshots
 
@@ -75,15 +75,18 @@ Arch. On an older or different distribution, build from source.
 ### Build from source
 
     # Arch
-    sudo pacman -S --needed base-devel cmake qt6-base portaudio libsndfile alsa-lib
+    sudo pacman -S --needed base-devel cmake rust qt6-base portaudio libsndfile alsa-lib
     # Debian / Ubuntu
-    sudo apt install build-essential cmake qt6-base-dev portaudio19-dev libsndfile1-dev libasound2-dev
+    sudo apt install build-essential cmake qt6-base-dev portaudio19-dev libsndfile1-dev libasound2-dev cargo
     # Fedora
-    sudo dnf install gcc-c++ cmake qt6-qtbase-devel portaudio-devel libsndfile-devel alsa-lib-devel
+    sudo dnf install gcc-c++ cmake qt6-qtbase-devel portaudio-devel libsndfile-devel alsa-lib-devel cargo
 
     git clone https://github.com/el0dlo/tonewright.git
     cd tonewright
     ./install.sh        # installs into ~/.local, no root needed
+
+Exporting and opening audio files run in a small Rust library ([rust/](rust)) that uses all CPU cores. Rust 1.73
+or newer is enough; without it the app still builds and uses slower C++ code for those two jobs.
 
 ## Your first minute
 
@@ -106,6 +109,7 @@ Bug reports and pull requests are welcome. Run the built-in checks before sendin
 
     cmake -S . -B build && cmake --build build
     QT_QPA_PLATFORM=offscreen ./build/tonewright --selftest
+    cargo test --release --manifest-path rust/Cargo.toml
 
 [RELEASING.md](RELEASING.md) describes how versions are published.
 

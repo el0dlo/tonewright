@@ -38,6 +38,23 @@ add_executable(tonewright
 target_compile_options(tonewright PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(tonewright PRIVATE Qt6::Widgets PkgConfig::PA PkgConfig::SNDFILE PkgConfig::ALSA pthread)
 
+# Fast export and import, written in Rust (rust/). Without Cargo the C++ versions are used instead.
+find_program(CARGO cargo)
+option(TONEWRIGHT_RUST "Build the Rust export and import code" ON)
+if(TONEWRIGHT_RUST AND CARGO)
+  set(RUST_LIB ${CMAKE_BINARY_DIR}/rust/release/libtonewright_media.a)
+  file(GLOB RUST_SRC CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/rust/src/*.rs)
+  add_custom_command(OUTPUT ${RUST_LIB}
+    COMMAND ${CARGO} build --release --locked --offline --quiet --manifest-path ${CMAKE_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/rust
+    DEPENDS ${RUST_SRC} ${CMAKE_SOURCE_DIR}/rust/Cargo.toml ${CMAKE_SOURCE_DIR}/rust/Cargo.lock
+    COMMENT "Building the Rust media library" VERBATIM)
+  target_sources(tonewright PRIVATE src/media.cpp ${RUST_LIB})
+  target_compile_definitions(tonewright PRIVATE TONEWRIGHT_RUST)
+  target_link_libraries(tonewright PRIVATE ${RUST_LIB} ${CMAKE_DL_LIBS})
+else()
+  message(STATUS "Cargo not found or switched off: exporting and importing use the slower C++ code")
+endif()
+
 include(GNUInstallDirs)
 install(TARGETS tonewright RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES data/tonewright.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
