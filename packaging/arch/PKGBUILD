@@ -1,6 +1,6 @@
 # Builds the Arch Linux package from this source tree:  cd packaging/arch && makepkg -f
 pkgname=tonewright
-pkgver=0.4.0
+pkgver=0.4.1
 pkgrel=1
 pkgdesc="Music studio: software instruments, effects, MIDI and audio recording"
 arch=('x86_64' 'aarch64')
@@ -14,6 +14,10 @@ options=('!debug')
 build() {
   cmake -S "$startdir/../.." -B "$srcdir/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
   cmake --build "$srcdir/build" -j"$(nproc)"
+}
+
+check() {
+  QT_QPA_PLATFORM=offscreen "$srcdir/build/tonewright" --selftest
 }
 
 package() {

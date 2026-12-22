@@ -3,7 +3,7 @@
 # run `updpkgsums` (from pacman-contrib) and `makepkg --printsrcinfo > .SRCINFO`.
 _ghuser=el0dlo
 pkgname=tonewright
-pkgver=0.4.0
+pkgver=0.4.1
 pkgrel=1
 pkgdesc="Music studio: software instruments, effects, MIDI and audio recording"
 arch=('x86_64' 'aarch64')

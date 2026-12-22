@@ -9,13 +9,16 @@ on:
 permissions:
   contents: write
 
+env:
+  CHECKS: -Wp,-D_GLIBCXX_ASSERTIONS  # abort on out-of-range access, as distribution builds do
+
 jobs:
   debian:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y cmake qt6-base-dev portaudio19-dev libsndfile1-dev libasound2-dev
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j"$(nproc)"
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$CHECKS" && cmake --build build -j"$(nproc)"
       - run: QT_QPA_PLATFORM=offscreen ./build/tonewright --selftest
       - run: cd build && cpack -G "DEB;TGZ"
       - uses: actions/upload-artifact@v4
@@ -27,7 +30,7 @@ jobs:
     steps:
       - run: dnf install -y git gcc-c++ cmake rpm-build qt6-qtbase-devel portaudio-devel libsndfile-devel alsa-lib-devel
       - uses: actions/checkout@v4
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j"$(nproc)"
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$CHECKS" && cmake --build build -j"$(nproc)"
       - run: QT_QPA_PLATFORM=offscreen ./build/tonewright --selftest
       - run: cd build && cpack -G RPM
       - uses: actions/upload-artifact@v4

@@ -142,6 +142,7 @@ struct DelayLine {
         if (rp < 0) rp += n;
         int i0 = (int)rp;
         float fr = rp - i0;
+        if (i0 >= n) { i0 = 0; fr = 0; }  // a tiny negative rp + n can round up to exactly n
         int i1 = i0 + 1; if (i1 >= n) i1 = 0;
         return buf[i0] + (buf[i1] - buf[i0]) * fr;
     }

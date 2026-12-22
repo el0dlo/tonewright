@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(tonewright VERSION 0.4.0 LANGUAGES CXX)
+project(tonewright VERSION 0.4.1 LANGUAGES CXX)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "Tonewright Studio is a Linux-only application (ALSA / PipeWire / JACK).")
