@@ -1,0 +1,22 @@
+# Builds the Arch Linux package from this source tree:  cd packaging/arch && makepkg -f
+pkgname=tonewright
+pkgver=0.4.0
+pkgrel=1
+pkgdesc="Music studio: software instruments, effects, MIDI and audio recording"
+arch=('x86_64' 'aarch64')
+url="https://github.com/el0dlo/tonewright"
+license=('MIT')
+depends=('qt6-base' 'portaudio' 'libsndfile' 'alsa-lib' 'hicolor-icon-theme')
+makedepends=('cmake')
+optdepends=('pipewire-alsa: audio through PipeWire' 'pipewire-jack: low-latency audio through PipeWire')
+options=('!debug')
+
+build() {
+  cmake -S "$startdir/../.." -B "$srcdir/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build "$srcdir/build" -j"$(nproc)"
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install "$srcdir/build"
+  install -Dm644 "$startdir/../../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

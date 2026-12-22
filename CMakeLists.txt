@@ -1,0 +1,61 @@
+cmake_minimum_required(VERSION 3.16)
+project(tonewright VERSION 0.4.0 LANGUAGES CXX)
+
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "Tonewright Studio is a Linux-only application (ALSA / PipeWire / JACK).")
+endif()
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(PA REQUIRED IMPORTED_TARGET portaudio-2.0)
+pkg_check_modules(SNDFILE REQUIRED IMPORTED_TARGET sndfile)
+pkg_check_modules(ALSA REQUIRED IMPORTED_TARGET alsa)
+
+add_executable(tonewright
+  src/main.cpp
+  src/instruments.cpp
+  src/effects.cpp
+  src/engine.cpp
+  src/patches.cpp
+  src/studio.cpp
+  src/widgets.cpp
+  src/arrange.cpp
+  src/pianoroll.cpp
+  src/mainwindow.cpp
+  src/controller.cpp
+  src/selftest.cpp
+  src/studio.h
+  src/ui.h
+)
+target_compile_options(tonewright PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(tonewright PRIVATE Qt6::Widgets PkgConfig::PA PkgConfig::SNDFILE PkgConfig::ALSA pthread)
+
+include(GNUInstallDirs)
+install(TARGETS tonewright RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES data/tonewright.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES data/tonewright.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(FILES data/tonewright-mime.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/mime/packages RENAME tonewright.xml)
+
+# Packages: cpack -G DEB | RPM | TGZ   (run inside the build directory, on the distribution you target)
+set(CPACK_PACKAGE_NAME "tonewright")
+set(CPACK_PACKAGE_VENDOR "Tonewright")
+set(CPACK_PACKAGE_CONTACT "Tonewright Studio <tonewright@localhost>")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Music studio: software instruments, effects, MIDI and audio recording")
+set(CPACK_PACKAGE_FILE_NAME "tonewright-${PROJECT_VERSION}-linux-${CMAKE_SYSTEM_PROCESSOR}")
+set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+set(CPACK_STRIP_FILES ON)
+set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6widgets6, libportaudio2, libsndfile1, libasound2 | libasound2t64")
+set(CPACK_RPM_PACKAGE_LICENSE "MIT")
+set(CPACK_RPM_PACKAGE_GROUP "Applications/Multimedia")
+set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtbase, portaudio, libsndfile, alsa-lib")
+set(CPACK_RPM_PACKAGE_AUTOREQ OFF)
+include(CPack)

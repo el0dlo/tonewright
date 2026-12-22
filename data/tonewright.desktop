@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Tonewright Studio
+GenericName=Music Studio
+Comment=Record, play and arrange music with software instruments and effects
+Exec=tonewright %f
+Icon=tonewright
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Sequencer;Music;
+MimeType=application/x-tonewright-project;
+StartupWMClass=tonewright

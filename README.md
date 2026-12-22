@@ -1,0 +1,104 @@
+<div align="center">
+
+<img src="data/tonewright.svg" width="128" alt="Tonewright Studio icon">
+
+# Tonewright Studio
+
+**Make music on Linux: play, record, arrange and mix in one friendly studio.**
+
+[![build](https://github.com/el0dlo/tonewright/actions/workflows/build.yml/badge.svg)](https://github.com/el0dlo/tonewright/actions/workflows/build.yml)
+[![release](https://img.shields.io/github/v/release/el0dlo/tonewright?color=f5a524)](https://github.com/el0dlo/tonewright/releases/latest)
+[![license](https://img.shields.io/badge/license-MIT-3ecf8e)](LICENSE)
+![platform](https://img.shields.io/badge/platform-Linux-4f9cf5)
+
+[Download](https://github.com/el0dlo/tonewright/releases/latest) · [User guide](docs/USER_GUIDE.md) · [Report a problem](https://github.com/el0dlo/tonewright/issues)
+
+<img src="docs/images/controls.png" alt="The main window: sound library, tracks, timeline, instrument controls and keyboard">
+
+</div>
+
+Tonewright Studio is a free, open-source music studio built for Linux. Pick a sound, play it from your
+computer keyboard or a MIDI controller, stack up loops and recordings, shape them with effects, and export
+a finished song. Every built-in instrument is synthesized live, so it is a small download with no sample
+packs to install.
+
+## Highlights
+
+| | |
+|---|---|
+| 🎹 **Instruments** | Piano, electric piano, organ, analog synth, plucked strings and drum kits, plus a sampler for your own audio files. 34 ready-made sounds. |
+| 🎛️ **Effects** | EQ, compressor, reverb, tempo delay, chorus, amp drive, phaser, tremolo, auto filter, bitcrusher and limiter. |
+| 🔁 **Loops** | 64 original loops and melodies with preview and key selection. They arrive as notes you can edit. |
+| 🎙️ **Recording** | Record MIDI performances or your microphone, and import WAV, FLAC, OGG and MP3 files. |
+| ✏️ **Editing** | Timeline with move, resize, loop, split and duplicate; piano roll with quantize; undo and redo. |
+| 🥁 **MIDI controllers** | Plug in and play. Assign two banks of pads, eight knobs and a joystick by touching them. |
+| 💾 **Export** | WAV, FLAC or Ogg Vorbis. |
+
+## Screenshots
+
+**Piano roll**: click to add notes, drag to move them.
+
+<img src="docs/images/piano-roll.png" alt="Piano roll editor">
+
+**Loop library**: preview in any key, then drop into your song.
+
+<img src="docs/images/loops.png" alt="Loop library">
+
+**MIDI Controller**: see your pads, knobs and joystick, and choose what each one does.
+
+<img src="docs/images/midi-controller.png" alt="MIDI Controller window">
+
+## Install
+
+Download the package for your distribution from the
+[latest release](https://github.com/el0dlo/tonewright/releases/latest), then:
+
+| Distribution | Command |
+|---|---|
+| Arch and derivatives | `sudo pacman -U ./tonewright-*.pkg.tar.zst` |
+| Debian / Ubuntu | `sudo apt install ./tonewright-*.deb` |
+| Fedora | `sudo dnf install ./tonewright-*.rpm` |
+
+The release packages are for 64-bit Intel/AMD (x86_64), built on Ubuntu 24.04, current Fedora and current
+Arch. On an older or different distribution, build from source.
+
+### Build from source
+
+    # Arch
+    sudo pacman -S --needed base-devel cmake qt6-base portaudio libsndfile alsa-lib
+    # Debian / Ubuntu
+    sudo apt install build-essential cmake qt6-base-dev portaudio19-dev libsndfile1-dev libasound2-dev
+    # Fedora
+    sudo dnf install gcc-c++ cmake qt6-qtbase-devel portaudio-devel libsndfile-devel alsa-lib-devel
+
+    git clone https://github.com/el0dlo/tonewright.git
+    cd tonewright
+    ./install.sh        # installs into ~/.local, no root needed
+
+## Your first minute
+
+1. Start **Tonewright Studio** from your app launcher, or run `tonewright --demo` to open the demo song.
+2. Press <kbd>Space</kbd> to play.
+3. Click a sound in the **Sound Library** and play it with the keys <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> <kbd>F</kbd> <kbd>G</kbd>.
+4. Open the **Loops** tab and double-click a loop to add it.
+5. Choose **File → Export Song to Audio File…** when you are happy.
+
+The [user guide](docs/USER_GUIDE.md) explains everything step by step.
+
+## Good to know
+
+This is an early release. Time signature is fixed at 4/4, audio clips do not stretch when the tempo changes,
+and third-party plugins (LV2/VST) are not supported.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Run the built-in checks before sending a change:
+
+    cmake -S . -B build && cmake --build build
+    QT_QPA_PLATFORM=offscreen ./build/tonewright --selftest
+
+[RELEASING.md](RELEASING.md) describes how versions are published.
+
+## License
+
+[MIT](LICENSE)

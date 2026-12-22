@@ -1,0 +1,13 @@
+# build output
+/build/
+/dist/
+# makepkg output
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/aur/src/
+/packaging/aur/pkg/
+*.pkg.tar.zst
+*.tar.gz
+# editors
+.vscode/
+*.swp

@@ -1,0 +1,30 @@
+# AUR package: builds a tagged release downloaded from GitHub.
+# Before publishing a version:
+# run `updpkgsums` (from pacman-contrib) and `makepkg --printsrcinfo > .SRCINFO`.
+_ghuser=el0dlo
+pkgname=tonewright
+pkgver=0.4.0
+pkgrel=1
+pkgdesc="Music studio: software instruments, effects, MIDI and audio recording"
+arch=('x86_64' 'aarch64')
+url="https://github.com/$_ghuser/tonewright"
+license=('MIT')
+depends=('qt6-base' 'portaudio' 'libsndfile' 'alsa-lib' 'hicolor-icon-theme')
+makedepends=('cmake')
+optdepends=('pipewire-alsa: audio through PipeWire' 'pipewire-jack: low-latency audio through PipeWire')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/$_ghuser/tonewright/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cmake -S "$pkgname-$pkgver" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+check() {
+  QT_QPA_PLATFORM=offscreen ./build/tonewright --selftest
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 "$pkgname-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
