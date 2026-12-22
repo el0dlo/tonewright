@@ -13,7 +13,7 @@ depends=('qt6-base' 'portaudio' 'libsndfile' 'alsa-lib' 'hicolor-icon-theme')
 makedepends=('cmake')
 optdepends=('pipewire-alsa: audio through PipeWire' 'pipewire-jack: low-latency audio through PipeWire')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/$_ghuser/tonewright/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('78bf6faf97250d2c5d5febd61d1664bb1bc5157df3489d8b0fa184003e0161a6')
+sha256sums=('f282da404e0a1e9573bba868d0e05d0d1497a4cda14ec17c091877d9a71ac50f')
 
 build() {
   cmake -S "$pkgname-$pkgver" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
