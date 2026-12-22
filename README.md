@@ -26,13 +26,15 @@ packs to install.
 
 | | |
 |---|---|
-| 🎹 **Instruments** | Piano, electric piano, organ, analog synth, plucked strings and drum kits, plus a sampler for your own audio files. 34 ready-made sounds. |
+| 🎹 **Instruments** | Piano, electric piano, organ, analog synth, plucked strings and drum kits. 34 ready-made sounds, playable on all 128 MIDI keys. |
+| 🎚️ **Sampler** | Load any WAV, FLAC, OGG or MP3 and play it across the keyboard, once or looped. |
 | 🎛️ **Effects** | EQ, compressor, reverb, tempo delay, chorus, amp drive, phaser, tremolo, auto filter, bitcrusher and limiter. |
-| 🔁 **Loops** | 64 original loops and melodies with preview and key selection. They arrive as notes you can edit. |
-| 🎙️ **Recording** | Record MIDI performances or your microphone, and import WAV, FLAC, OGG and MP3 files. |
+| 🔁 **Loops** | 61 original loops and melodies with preview and key selection. They arrive as notes you can edit. |
+| 🎙️ **Recording** | Record MIDI performances or your microphone, and import audio files by dragging them in. |
 | ✏️ **Editing** | Timeline with move, resize, loop, split and duplicate; piano roll with quantize; undo and redo. |
-| 🥁 **MIDI controllers** | Plug in and play. Assign two banks of pads, eight knobs and a joystick by touching them. |
-| 💾 **Export** | WAV, FLAC or Ogg Vorbis. |
+| 🥁 **MIDI controllers** | Plug in and play, with velocity, sustain pedal and pitch bend. Assign 16 pads in two banks, eight knobs and a joystick with **Learn**. |
+| 🎶 **Smart pads** | Pads play drum hits on drum kits and chords or notes on everything else, or load a ready-made layout. |
+| 💾 **Export** | WAV, FLAC or Ogg Vorbis, also from the command line. |
 
 ## Screenshots
 
@@ -47,6 +49,14 @@ packs to install.
 **MIDI Controller**: see your pads, knobs and joystick, and choose what each one does.
 
 <img src="docs/images/midi-controller.png" alt="MIDI Controller window">
+
+## Platforms
+
+| Platform | Status |
+|---|---|
+| 🐧 Linux | Available now |
+| 🪟 Windows | Coming soon |
+| 🍎 macOS | Coming soon |
 
 ## Install
 
