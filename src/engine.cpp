@@ -7,6 +7,7 @@
 #include <map>
 #include <portaudio.h>
 #include <sndfile.h>
+#include <unistd.h>
 #if defined(__SSE__)
 #include <xmmintrin.h>
 #endif
@@ -114,6 +115,228 @@ bool writeAudio(const std::string& path, const std::vector<float>& L, const std:
 }
 
 // ---------------------------------------------------------------------------------------
+// Project model
+// ---------------------------------------------------------------------------------------
+void Clip::fades(double& in, double& out) const {
+    in = std::max(0.0, fadeIn); out = std::max(0.0, fadeOut);
+    if (in + out > len) { double k = len / (in + out); in *= k; out *= k; }
+}
+
+bool Track::split(size_t i, double at, double spb) {
+    if (i >= clips.size()) return false;
+    Clip& c = clips[i];
+    double cut = at - c.start;
+    if (cut < 0.01 || cut > c.len - 0.01) return false;
+    Clip right = c;
+    if (c.isAudio()) {
+        right.audioOffset += cut * spb;
+        for (Take& k : right.takes) k.audioOffset += cut * spb;
+        right.fadeIn = c.fadeOut = 0;
+        c.fadeIn = std::min(c.fadeIn, cut); right.fadeOut = std::min(right.fadeOut, c.len - cut);
+    } else {
+        // flatten any looping so both halves keep exactly what was heard
+        double cl = std::max(0.25, c.contentLen);
+        int reps = (int)std::ceil(c.len / cl - 1e-9);
+        auto divide = [&](std::vector<Note>& left, std::vector<Note>& rest) {
+            std::vector<Note> l, r;
+            for (int k = 0; k < reps; k++)
+                for (Note n : left) {
+                    if (n.start >= cl || (n.start += k * cl) >= c.len) continue;
+                    n.sel = false;
+                    if (n.start < cut) { n.len = std::min(n.len, cut - n.start); l.push_back(n); }
+                    else { n.start -= cut; r.push_back(n); }
+                }
+            left = std::move(l); rest = std::move(r);
+        };
+        divide(c.notes, right.notes);
+        for (size_t k = 0; k < c.takes.size(); k++) divide(c.takes[k].notes, right.takes[k].notes);
+    }
+    right.start = at; right.len = right.contentLen = c.len - cut;
+    c.len = c.contentLen = cut;
+    clips.push_back(std::move(right));
+    return true;
+}
+
+void Track::clear(double from, double to, double spb) {
+    for (size_t i = 0; i < clips.size(); i++) {
+        if (clips[i].start >= to || clips[i].start + clips[i].len <= from) continue;
+        split(i, from, spb) || split(i, to, spb);  // the new halves are looked at later in this loop
+    }
+    for (size_t i = clips.size(); i-- > 0;) {
+        double a = clips[i].start, b = a + clips[i].len;
+        if (a > from - 0.011 && b < to + 0.011) clips.erase(clips.begin() + (long)i);
+    }
+}
+
+// Two regions that play one recording without a break, as after a split.
+static bool continues(const Clip& a, const Clip& b, double spb) {
+    return a.audio && a.audio == b.audio && a.stretch == b.stretch && a.pitch == b.pitch && a.gain == b.gain && std::fabs(a.start + a.len - b.start) < 1e-6 &&
+           std::fabs(a.audioOffset + a.len * spb - b.audioOffset) < 1e-5;
+}
+
+void Track::findJoins(double spb) {
+    if (type != Audio) return;
+    for (Clip& c : clips) c.joinL = c.joinR = false;
+    for (Clip& a : clips) for (Clip& b : clips) if (&a != &b && a.fadeOut <= 0 && b.fadeIn <= 0 && continues(a, b, spb)) a.joinR = b.joinL = true;
+}
+
+int Track::crossfade(size_t i, double spb, double sr) {
+    auto join = [&](Clip& a, Clip& b) {
+        if (continues(a, b, spb)) return false;
+        double over = a.start + a.len - b.start;
+        if (over < 1e-6) {  // they only touch: let each run on for up to 20 ms, if there is sound left
+            double want = 0.02 / spb, before = std::max(0.0, std::min({want, b.audioOffset / spb, b.start}));
+            double after = std::max(0.0, std::min(want, ((double)a.audio->frames() * a.stretch / sr - a.audioOffset) / spb - a.len));
+            b.start -= before; b.len = b.contentLen = b.len + before; b.audioOffset -= before * spb;
+            for (Take& k : b.takes) k.audioOffset -= before * spb;
+            a.len = a.contentLen = a.len + after;
+            over = before + after;
+        }
+        if (over < 1e-4) return false;
+        a.fadeOut = b.fadeIn = std::min({over, a.len, b.len});
+        return true;
+    };
+    if (i >= clips.size() || !clips[i].isAudio()) return 0;
+    Clip& c = clips[i];
+    double start = c.start, end = c.start + c.len;
+    Clip *left = nullptr, *right = nullptr;
+    for (Clip& o : clips) {
+        if (&o == &c || !o.isAudio()) continue;
+        double s = o.start, e = o.start + o.len;
+        if (s < start && e > start - 1e-6 && e < end && (!left || e > left->start + left->len)) left = &o;
+        if (e > end && s < end + 1e-6 && s > start && (!right || s < right->start)) right = &o;
+    }
+    return (left && join(*left, c)) + (right && join(c, *right));
+}
+
+void Clip::useTake(int i) {
+    if (i == take || i < 0 || i >= (int)takes.size()) return;
+    Take &old = takes[take], &now = takes[i];
+    old.notes = std::move(notes); old.audio = audio; old.audioOffset = audioOffset;
+    if (now.audio != audio) shaped.reset();
+    notes = std::move(now.notes); audio = std::move(now.audio); audioOffset = now.audioOffset;
+    now.notes.clear(); now.audio.reset();
+    take = i;
+}
+
+void Clip::dropTake(int i) {
+    if (takes.size() < 2 || i < 0 || i >= (int)takes.size()) return;
+    if (i == take) useTake(i > 0 ? i - 1 : 1);
+    takes.erase(takes.begin() + i);
+    if (take > i) take--;
+    if (takes.size() == 1) { takes.clear(); take = 0; }
+}
+
+float AutoLane::at(double beat) const {
+    if (pts.empty()) return 0;
+    if (beat <= pts.front().beat) return pts.front().v;
+    if (beat >= pts.back().beat) return pts.back().v;
+    auto b = std::upper_bound(pts.begin(), pts.end(), beat, [](double x, const AutoPoint& p) { return x < p.beat; });
+    auto a = b - 1;
+    double span = b->beat - a->beat;
+    return span < 1e-9 ? b->v : a->v + (b->v - a->v) * (float)((beat - a->beat) / span);
+}
+
+void Align::set(int d) {
+    d = std::max(0, std::min(d, 1 << 17));
+    if (d == delay) return;
+    delay = d; w = 0;
+    l.assign((size_t)d, 0.f); r.assign((size_t)d, 0.f);
+}
+
+void Align::run(float* L, float* R, int n) {
+    if (!delay) return;
+    for (int i = 0; i < n; i++) {
+        std::swap(L[i], l[w]); std::swap(R[i], r[w]);
+        if (++w >= delay) w = 0;
+    }
+}
+
+void Track::addEffect(std::unique_ptr<Effect> f) {
+    int most = 0;
+    for (auto& o : fx) most = std::max(most, o->id);
+    if (f->id <= 0 || effect(f->id)) f->id = most + 1;
+    fx.push_back(std::move(f));
+}
+
+Effect* Track::effect(int eid) const {
+    for (auto& f : fx) if (f->id == eid) return f.get();
+    return nullptr;
+}
+
+AutoLane* Track::lane(const std::string& target) {
+    for (AutoLane& l : lanes) if (l.target == target) return &l;
+    return nullptr;
+}
+
+Param* Track::autoParam(AutoLane& l) {
+    size_t colon = l.target.find(':');
+    if (colon == std::string::npos) return nullptr;
+    Plugin* p = nullptr;
+    if (l.target.compare(0, colon, "inst") == 0) p = inst.get();
+    else if (l.target.compare(0, 2, "fx") == 0) p = effect(atoi(l.target.c_str() + 2));
+    if (!p) return nullptr;
+    const char* name = l.target.c_str() + colon + 1;
+    if (l.hint >= (int)p->params.size() || p->params[l.hint].id != name) l.hint = std::max(0, p->find(name));
+    return l.hint < (int)p->params.size() && p->params[l.hint].id == name ? &p->params[l.hint] : nullptr;
+}
+
+int Track::latency() const {
+    int n = inst ? inst->latency() : 0;
+    for (auto& f : fx) if (!f->bypass) n += f->latency();
+    return n;
+}
+
+int Project::sigIndex(double beat) const {
+    int i = 0; double b = 0;
+    while (i + 1 < (int)sigs.size()) {
+        b += (sigs[i + 1].bar - sigs[i].bar) * sigs[i].beats();
+        if (beat < b - 1e-9) break;
+        i++;
+    }
+    return i;
+}
+
+double Project::sigStart(int index) const {
+    double b = 0;
+    for (int i = 0; i < index; i++) b += (sigs[i + 1].bar - sigs[i].bar) * sigs[i].beats();
+    return b;
+}
+
+int Project::barAt(double beat) const {
+    int i = sigIndex(beat);
+    return sigs[i].bar + (int)std::floor((beat - sigStart(i)) / sigs[i].beats() + 1e-9);
+}
+
+double Project::barStart(int bar) const {
+    int i = 0;
+    while (i + 1 < (int)sigs.size() && sigs[i + 1].bar <= bar) i++;
+    return sigStart(i) + (bar - sigs[i].bar) * sigs[i].beats();
+}
+
+void Project::setSig(int bar, int num, int den) {
+    bar = std::max(0, bar);
+    for (size_t i = 0; i < sigs.size();) if (sigs[i].bar == bar && (bar > 0 || num > 0)) sigs.erase(sigs.begin() + i); else i++;
+    if (num > 0) {
+        TimeSig s; s.bar = bar; s.num = std::min(32, num); s.den = 4;
+        for (int d = 1; d <= 32; d *= 2) if (d == den) s.den = d;
+        sigs.insert(std::upper_bound(sigs.begin(), sigs.end(), s, [](const TimeSig& a, const TimeSig& b) { return a.bar < b.bar; }), s);
+    }
+    for (size_t i = 1; i < sigs.size();) if (sigs[i].num == sigs[i - 1].num && sigs[i].den == sigs[i - 1].den) sigs.erase(sigs.begin() + i); else i++;
+}
+
+Track* Project::byId(int id) const {
+    if (id) for (auto& t : tracks) if (t && t->id == id) return t.get();
+    return nullptr;
+}
+
+int Project::newId() const {
+    int n = 0;
+    for (auto& t : tracks) if (t) n = std::max(n, t->id);
+    return n + 1;
+}
+
+// ---------------------------------------------------------------------------------------
 // Engine
 // ---------------------------------------------------------------------------------------
 Engine::Engine() {
@@ -121,7 +344,9 @@ Engine::Engine() {
     limiter->prepare(sr);
     for (double& d : recOpen) d = -1;
     for (auto& row : noteMapped) for (auto& b : row) b.store(false);
+    for (float& v : early) v = -1;
     mixL.resize(64); mixR.resize(64); bufL.resize(64); bufR.resize(64);
+    loudness.prepare(sr);
 }
 
 Engine::~Engine() { stopMidi(); stopAudio(); }
@@ -183,6 +408,7 @@ void Engine::renderLocked(const float* in, float* out, int n) {
     int done = 0;
     while (done < n) {
         int k = std::min(64, n - done);
+        if (preRoll > 0) k = (int)std::min<int64_t>(k, preRoll);  // recording starts exactly on the beat
         renderBlock(in ? in + (size_t)done * inCh : nullptr, k);
         for (int i = 0; i < k; i++) { out[(done + i) * 2] = mixL[i]; out[(done + i) * 2 + 1] = mixR[i]; }
         done += k;
@@ -194,17 +420,250 @@ void Engine::releaseAll() {
     for (bool& b : sustained) b = false;
 }
 
+SongPos Engine::songPos(double beat, bool play) const {
+    SongPos p;
+    int i = proj.sigIndex(beat);
+    p.beat = beat; p.playing = play; p.bar = proj.barAt(beat); p.barBeat = proj.barStart(p.bar);
+    p.num = proj.sigs[i].num; p.den = proj.sigs[i].den;
+    return p;
+}
+
+void Engine::applyLanes(Track& t, double beat) {
+    for (AutoLane& l : t.lanes) if (l.active()) if (Param* p = t.autoParam(l)) { p->a = p->fromNorm(l.at(beat)); p->automated = true; }
+}
+
+void Engine::faderGain(const Track& t, double beat, float& gl, float& gr) const {
+    float vol = t.vol, pan = t.pan;
+    for (const AutoLane& l : t.lanes) if (l.active()) { if (l.target == "vol") vol = l.at(beat); else if (l.target == "pan") pan = l.at(beat) * 2 - 1; }
+    float g = vol * vol * 1.5f;
+    gl = g * std::cos((pan + 1.f) * dsp::PI * 0.25f) * 1.414f; gr = g * std::sin((pan + 1.f) * dsp::PI * 0.25f) * 1.414f;
+}
+
+void Engine::scanSolo() {
+    anySolo = busSolo = false;
+    for (auto& t : proj.tracks) if (t) (t->type == Track::Bus ? busSolo : anySolo) |= t->solo;
+}
+
+// Volume and pan, moving smoothly across the block when automated. Returns the peaks for the meters.
+static void applyFader(const float* L, const float* R, float* oL, float* oR, int n, float l0, float r0, float l1, float r1, Track& t) {
+    float pl = 0, pr = 0;
+    bool moving = l0 != l1 || r0 != r1;
+    for (int i = 0; i < n; i++) {
+        float x = moving ? (float)i / n : 0.f;
+        float l = L[i] * (l0 + (l1 - l0) * x), r = R[i] * (r0 + (r1 - r0) * x);
+        if (!(std::fabs(l) < 100.f)) l = 0;  // guard against runaway/NaN from a plugin
+        if (!(std::fabs(r) < 100.f)) r = 0;
+        pl = std::max(pl, std::fabs(l)); pr = std::max(pr, std::fabs(r));
+        oL[i] = l; oR[i] = r;
+    }
+    t.peakL.store(std::max(t.peakL.load(std::memory_order_relaxed), pl), std::memory_order_relaxed);
+    t.peakR.store(std::max(t.peakR.load(std::memory_order_relaxed), pr), std::memory_order_relaxed);
+}
+
+static const float SILENCE[64] = {0};
+
+void Engine::renderTrack(Track& t, const float* in, int n, bool play, bool rec, double b0, double b1, Track* selT) {
+    double bpsamp = bps();
+    float* L = bufL.data(); float* R = bufR.data();
+    std::fill(L, L + n, 0.f); std::fill(R, R + n, 0.f);
+    SongPos where = songPos(b0, play);
+    applyLanes(t, b0);
+    if (t.type == Track::Midi && t.inst) {
+        if (play) {
+            for (const Clip& c : t.clips) {
+                double cEnd = c.start + c.len;
+                if (c.start >= b1 || cEnd <= b0 || c.isAudio()) continue;
+                double cl = std::max(0.25, c.contentLen);
+                long k0 = (long)std::floor((b0 - c.start) / cl), k1 = (long)std::floor((b1 - c.start) / cl);
+                for (long k = std::max(0L, k0); k <= k1; k++) {
+                    double base = c.start + k * cl;
+                    for (const Note& nt : c.notes) {
+                        if (nt.start >= cl || nt.start < 0) continue;
+                        double s = base + nt.start;
+                        if (s < b0 || s >= b1 || s >= cEnd) continue;
+                        for (size_t a = 0; a < t.active.size();)
+                            if (t.active[a].pitch == nt.pitch) { t.inst->noteOff(nt.pitch); t.active.erase(t.active.begin() + a); } else a++;
+                        t.inst->noteOn(nt.pitch, nt.vel);
+                        t.active.push_back({nt.pitch, std::min(s + nt.len, cEnd)});
+                    }
+                }
+            }
+            for (size_t a = 0; a < t.active.size();)
+                if (t.active[a].end < b1) { t.inst->noteOff(t.active[a].pitch); t.active.erase(t.active.begin() + a); } else a++;
+        }
+        t.inst->tempo = proj.tempo; t.inst->pos = where;
+        t.inst->render(L, R, n);
+    } else if (t.type == Track::Audio) {
+        if (play) {
+            for (const Clip& c : t.clips) {
+                if (!c.audio || c.start >= b1 || c.start + c.len <= b0) continue;
+                const AudioData& snd = c.sound();
+                int64_t clipStartF = (int64_t)std::llround(c.start / bpsamp);
+                int64_t clipEndF = (int64_t)std::llround((c.start + c.len) / bpsamp);
+                // rounded once from the exact distance, so that both halves of a split region agree on every frame
+                int64_t off = (int64_t)std::floor(c.audioOffset * sr - c.start / bpsamp + 0.5 + 1e-6);
+                double fi, fo; c.fades(fi, fo); fi /= bpsamp; fo /= bpsamp;
+                int64_t total = (int64_t)snd.frames();
+                const float* al = snd.L.data(); const float* ar = snd.R.data();
+                for (int i = 0; i < n; i++) {
+                    int64_t pf = posFrame + i;
+                    if (pf < clipStartF || pf >= clipEndF) continue;
+                    int64_t f = pf + off;
+                    if (f < 0 || f >= total) continue;
+                    float g = c.gain;
+                    int64_t a = pf - clipStartF, z = clipEndF - 1 - pf;
+                    if (a < fi) g *= (float)std::sin(M_PI / 2 * a / fi);  // two of these crossing keep the loudness even
+                    else if (a < 96 && !c.joinL) g *= a / 96.f;           // no click where a region starts or ends
+                    if (z < fo) g *= (float)std::sin(M_PI / 2 * z / fo);
+                    else if (z < 96 && !c.joinR) g *= z / 96.f;
+                    L[i] += al[f] * g; R[i] += ar[f] * g;
+                }
+            }
+        }
+        if (rec && recAudio && &t == selT && in && inCh > 0 && recL.size() < (size_t)sr * 1800) {
+            for (int i = 0; i < n; i++) {
+                recL.push_back(in[i * inCh]);
+                recR.push_back(inCh > 1 ? in[i * inCh + 1] : in[i * inCh]);
+            }
+        }
+    }
+    for (auto& fx : t.fx) {
+        fx->tempo = proj.tempo; fx->pos = where;
+        if (fx->key) { Track* k = proj.byId(fx->key); fx->keyL = k ? k->tapL : SILENCE; fx->keyR = k ? k->tapR : SILENCE; }
+        else fx->keyL = fx->keyR = nullptr;
+        if (!fx->bypass) fx->process(L, R, n);
+    }
+    t.align.run(L, R, n);
+    std::memcpy(t.tapL, L, sizeof(float) * n); std::memcpy(t.tapR, R, sizeof(float) * n);
+    float l0 = 0, r0 = 0, l1 = 0, r1 = 0;
+    if (!t.mute && (!anySolo || t.solo)) { faderGain(t, b0, l0, r0); faderGain(t, b1, l1, r1); }
+    applyFader(L, R, t.outL, t.outR, n, l0, r0, l1, r1, t);
+}
+
+// Renders every instrument and audio track. A track that another one listens to (sidechain) goes first.
+void Engine::renderTracks(const float* in, int n, bool play, bool rec, double b0, double b1, Track* selT) {
+    order.clear();
+    for (auto& t : proj.tracks) if (t) t->visited = false;
+    struct Visit {
+        Engine& e;
+        void operator()(Track* t) {
+            if (t->visited || t->type == Track::Bus) return;
+            t->visited = true;
+            for (auto& f : t->fx) if (f->key) if (Track* k = e.proj.byId(f->key)) (*this)(k);
+            e.order.push_back(t);
+        }
+    } visit{*this};
+    for (auto& t : proj.tracks) if (t) visit(t.get());
+    for (Track* t : order) renderTrack(*t, in, n, play, rec, b0, b1, selT);
+}
+
+// Adds up the tracks, feeds the shared effects and leaves the song (before master volume) in mixL and mixR.
+void Engine::mixDown(const std::vector<MixIn>& in, int n, double b0, double b1) {
+    float* M[2] = {mixL.data(), mixR.data()};
+    for (float* m : M) std::fill(m, m + n, 0.f);
+    for (auto& t : proj.tracks) if (t && t->type == Track::Bus) { std::fill(t->outL, t->outL + n, 0.f); std::fill(t->outR, t->outR + n, 0.f); }
+    for (const MixIn& m : in) {
+        const Track& t = *m.t;
+        Track* group = t.out ? proj.byId(t.out) : nullptr;
+        if (group && group->type == Track::Bus) for (int i = 0; i < n; i++) { group->outL[i] += m.l[i]; group->outR[i] += m.r[i]; }
+        else if (!busSolo || t.solo) for (int i = 0; i < n; i++) { M[0][i] += m.l[i]; M[1][i] += m.r[i]; }
+        for (const Send& s : t.sends) {
+            Track* bus = proj.byId(s.bus);
+            if (!bus || bus->type != Track::Bus) continue;
+            float v0 = s.level, v1 = s.level;
+            for (const AutoLane& l : t.lanes)
+                if (l.active() && !l.target.compare(0, 5, "send:") && atoi(l.target.c_str() + 5) == s.bus) { v0 = l.at(b0); v1 = l.at(b1); }
+            if (v0 <= 0 && v1 <= 0) continue;
+            v0 *= v0; v1 *= v1;
+            for (int i = 0; i < n; i++) { float g = v0 + (v1 - v0) * i / n; bus->outL[i] += m.l[i] * g; bus->outR[i] += m.r[i] * g; }
+        }
+    }
+    dry.run(M[0], M[1], n);
+    for (auto& tp : proj.tracks) {
+        if (!tp || tp->type != Track::Bus) continue;
+        Track& t = *tp;
+        float* L = bufL.data(); float* R = bufR.data();
+        std::memcpy(L, t.outL, sizeof(float) * n); std::memcpy(R, t.outR, sizeof(float) * n);
+        SongPos where = songPos(b0, playing.load());
+        applyLanes(t, b0);
+        for (auto& fx : t.fx) {
+            fx->tempo = proj.tempo; fx->pos = where; fx->keyL = fx->keyR = nullptr;
+            if (fx->key) {
+                fx->keyL = fx->keyR = SILENCE;
+                for (const MixIn& m : in) if (m.t->id == fx->key && m.kl) { fx->keyL = m.kl; fx->keyR = m.kr; }
+            }
+            if (!fx->bypass) fx->process(L, R, n);
+        }
+        t.align.run(L, R, n);
+        float l0 = 0, r0 = 0, l1 = 0, r1 = 0;
+        if (!t.mute && (!busSolo || t.solo)) { faderGain(t, b0, l0, r0); faderGain(t, b1, l1, r1); }
+        applyFader(L, R, t.outL, t.outR, n, l0, r0, l1, r1, t);
+        for (int i = 0; i < n; i++) { M[0][i] += t.outL[i]; M[1][i] += t.outR[i]; }
+    }
+}
+
+void Engine::updateRouting() {
+    int tracks = 0, buses = 0;
+    for (auto& t : proj.tracks) if (t) { int& m = t->type == Track::Bus ? buses : tracks; m = std::max(m, t->latency()); }
+    for (auto& t : proj.tracks) if (t) t->align.set((t->type == Track::Bus ? buses : tracks) - t->latency());
+    dry.set(buses);
+    songDelay = tracks + buses;
+    for (auto& t : proj.tracks) if (t) {
+        if (t->inst) for (Param& p : t->inst->params) p.automated = false;
+        for (auto& f : t->fx) for (Param& p : f->params) p.automated = false;
+        applyLanes(*t, posFrame * bps());
+    }
+    for (auto& t : proj.tracks) if (t) t->findJoins(60.0 / proj.tempo);
+    order.reserve(proj.tracks.size() + 8); mixIn.reserve(proj.tracks.size() + 8);
+}
+
+// Metronome: a high click on the first beat of a bar. `from` is where the bars start counting.
+void Engine::click(double from, double b0, double b1, const TimeSig& sig) {
+    double step = 4.0 / sig.den, k = std::ceil((b0 - from) / step - 1e-9);
+    if (from + k * step >= b1 - 1e-12) return;
+    long beat = std::llround(k) % sig.num;
+    bool compound = sig.den >= 8 && sig.num % 3 == 0 && sig.num > 3;  // 6/8, 9/8, 12/8 are felt in groups of three
+    clickEnv = 1; clickPh = 0; clickFreq = beat == 0 ? 1600.f : (compound && beat % 3 == 0 ? 1300.f : 1050.f);
+}
+
+void Engine::stemBlock(int n) {
+    double b0 = posFrame * bps();
+    renderTracks(nullptr, n, true, false, b0, b0 + n * bps(), nullptr);
+    posFrame += n;
+}
+
+bool Engine::copyRecording(size_t from, std::vector<float>& L, std::vector<float>& R) {
+    std::lock_guard<std::mutex> lk(mtx);
+    if (!recording.load() || !recAudio || from > recL.size()) return false;
+    L.assign(recL.begin() + (long)from, recL.end()); R.assign(recR.begin() + (long)from, recR.end());
+    return true;
+}
+
+std::vector<Note> Engine::copyRecordedNotes() {
+    std::lock_guard<std::mutex> lk(mtx);
+    std::vector<Note> out;
+    if (!recording.load() || recAudio) return out;
+    for (auto& p : recPasses) if (!p.empty()) out = p;  // the latest finished pass, unless this one has notes already
+    if (!recNotes.empty()) out = recNotes;
+    double now = posFrame * bps();
+    for (int p = 0; p < 128; p++) if (recOpen[p] >= 0) out.push_back({recOpen[p], std::max(0.05, now - recOpen[p]), p, recVel[p]});
+    return out;
+}
+
 void Engine::renderBlock(const float* in, int n) {
-    bool play = playing.load();
+    bool counting = preRoll > 0 && playing.load();
+    bool play = playing.load() && !counting;
     bool rec = recording.load() && play;
     double bpsamp = bps();
-    if (play && proj.loopOn && proj.loopEnd > proj.loopStart + 0.01 && !(rec && recAudio) && !offline.load()) {
+    if (play && proj.loopOn && !(rec && punching) && proj.loopEnd > proj.loopStart + 0.01 && !offline.load()) {
         if (posFrame * bpsamp >= proj.loopEnd - 1e-9) {
+            if (rec && recAudio) recWraps.push_back(recL.size());
             // close notes being recorded at the loop end
             for (int p = 0; p < 128; p++) if (recOpen[p] >= 0) {
                 recNotes.push_back({recOpen[p], std::max(0.05, proj.loopEnd - recOpen[p]), p, recVel[p]});
                 recOpen[p] = proj.loopStart;
             }
+            if (rec && !recAudio && takesMode) { recPasses.push_back(std::move(recNotes)); recNotes.clear(); }
             posFrame = (int64_t)std::llround(proj.loopStart / bpsamp);
             releaseAll();
         }
@@ -214,6 +673,7 @@ void Engine::renderBlock(const float* in, int n) {
     Track* selT = sel >= 0 && sel < (int)proj.tracks.size() ? proj.tracks[sel].get() : nullptr;
 
     auto recClose = [&](int pitch) {
+        early[pitch] = -1;
         if (rec && !recAudio && recOpen[pitch] >= 0) {
             recNotes.push_back({recOpen[pitch], std::max(0.05, b0 - recOpen[pitch]), pitch, recVel[pitch]});
             recOpen[pitch] = -1;
@@ -238,6 +698,8 @@ void Engine::renderBlock(const float* in, int n) {
             if (sustained[ev.pitch]) { sustained[ev.pitch] = false; if (tgt && tgt->inst) tgt->inst->noteOff(ev.pitch); recClose(ev.pitch); }
         }
         if (tgt && tgt->inst) { if (ev.on) tgt->inst->noteOn(ev.pitch, ev.vel); else tgt->inst->noteOff(ev.pitch); }
+        // a key pressed just ahead of the first beat belongs to it
+        if (counting && toSel) early[ev.pitch] = ev.on && preRoll * bpsamp < 0.3 ? ev.vel : -1;
         if (rec && !recAudio && toSel) {
             if (ev.on) { recOpen[ev.pitch] = b0; recVel[ev.pitch] = ev.vel; }
             else recClose(ev.pitch);
@@ -245,84 +707,12 @@ void Engine::renderBlock(const float* in, int n) {
     }
     liveQ.clear();
 
-    bool anySolo = false;
-    for (auto& t : proj.tracks) anySolo |= t->solo;
-    std::fill(mixL.begin(), mixL.begin() + n, 0.f); std::fill(mixR.begin(), mixR.begin() + n, 0.f);
+    scanSolo();
+    renderTracks(in, n, play, rec, b0, b1, selT);
+    mixIn.clear();
+    for (auto& t : proj.tracks) if (t->type != Track::Bus) mixIn.push_back({t.get(), t->outL, t->outR, t->tapL, t->tapR});
+    mixDown(mixIn, n, b0, b1);
 
-    for (auto& tp : proj.tracks) {
-        Track& t = *tp;
-        float* L = bufL.data(); float* R = bufR.data();
-        std::fill(L, L + n, 0.f); std::fill(R, R + n, 0.f);
-        if (t.type == Track::Midi && t.inst) {
-            if (play) {
-                for (const Clip& c : t.clips) {
-                    double cEnd = c.start + c.len;
-                    if (c.start >= b1 || cEnd <= b0 || c.isAudio()) continue;
-                    double cl = std::max(0.25, c.contentLen);
-                    long k0 = (long)std::floor((b0 - c.start) / cl), k1 = (long)std::floor((b1 - c.start) / cl);
-                    for (long k = std::max(0L, k0); k <= k1; k++) {
-                        double base = c.start + k * cl;
-                        for (const Note& nt : c.notes) {
-                            if (nt.start >= cl || nt.start < 0) continue;
-                            double s = base + nt.start;
-                            if (s < b0 || s >= b1 || s >= cEnd) continue;
-                            for (size_t a = 0; a < t.active.size();)
-                                if (t.active[a].pitch == nt.pitch) { t.inst->noteOff(nt.pitch); t.active.erase(t.active.begin() + a); } else a++;
-                            t.inst->noteOn(nt.pitch, nt.vel);
-                            t.active.push_back({nt.pitch, std::min(s + nt.len, cEnd)});
-                        }
-                    }
-                }
-                for (size_t a = 0; a < t.active.size();)
-                    if (t.active[a].end < b1) { t.inst->noteOff(t.active[a].pitch); t.active.erase(t.active.begin() + a); } else a++;
-            }
-            t.inst->tempo = proj.tempo;
-            t.inst->render(L, R, n);
-        } else if (t.type == Track::Audio) {
-            if (play) {
-                for (const Clip& c : t.clips) {
-                    if (!c.audio || c.start >= b1 || c.start + c.len <= b0) continue;
-                    int64_t clipStartF = (int64_t)std::llround(c.start / bpsamp);
-                    int64_t clipEndF = (int64_t)std::llround((c.start + c.len) / bpsamp);
-                    int64_t off = (int64_t)std::llround(c.audioOffset * sr);
-                    int64_t total = (int64_t)c.audio->frames();
-                    const float* al = c.audio->L.data(); const float* ar = c.audio->R.data();
-                    for (int i = 0; i < n; i++) {
-                        int64_t pf = posFrame + i;
-                        if (pf < clipStartF || pf >= clipEndF) continue;
-                        int64_t f = pf - clipStartF + off;
-                        if (f < 0 || f >= total) continue;
-                        float g = c.gain;
-                        int64_t fromEdge = std::min(pf - clipStartF, clipEndF - 1 - pf);
-                        if (fromEdge < 96) g *= fromEdge / 96.f;  // de-click clip edges
-                        L[i] += al[f] * g; R[i] += ar[f] * g;
-                    }
-                }
-            }
-            if (rec && recAudio && &t == selT && in && inCh > 0 && recL.size() < (size_t)sr * 1800) {
-                for (int i = 0; i < n; i++) {
-                    recL.push_back(in[i * inCh]);
-                    recR.push_back(inCh > 1 ? in[i * inCh + 1] : in[i * inCh]);
-                }
-            }
-        }
-        for (auto& fx : t.fx) { fx->tempo = proj.tempo; if (!fx->bypass) fx->process(L, R, n); }
-        bool audible = !t.mute && (!anySolo || t.solo);
-        float g = audible ? t.vol * t.vol * 1.5f : 0.f;
-        float gl = g * std::cos((t.pan + 1.f) * dsp::PI * 0.25f) * 1.414f, gr = g * std::sin((t.pan + 1.f) * dsp::PI * 0.25f) * 1.414f;
-        float pl = 0, pr = 0;
-        for (int i = 0; i < n; i++) {
-            float l = L[i] * gl, r = R[i] * gr;
-            if (!(std::fabs(l) < 100.f)) l = 0;  // guard against runaway/NaN from a plugin
-            if (!(std::fabs(r) < 100.f)) r = 0;
-            pl = std::max(pl, std::fabs(l)); pr = std::max(pr, std::fabs(r));
-            mixL[i] += l; mixR[i] += r;
-        }
-        t.peakL.store(std::max(t.peakL.load(std::memory_order_relaxed), pl), std::memory_order_relaxed);
-        t.peakR.store(std::max(t.peakR.load(std::memory_order_relaxed), pr), std::memory_order_relaxed);
-    }
-
-    if (stemOnly) { posFrame += n; return; }
     if (audTrack && audTrack->inst && !audTrack->clips.empty() && !offline.load()) {
         Track& t = *audTrack;
         const Clip& c = t.clips[0];
@@ -347,12 +737,22 @@ void Engine::renderBlock(const float* in, int n) {
         audFrame += n;
     }
 
-    if (play && proj.metronome && !offline.load()) {
-        double nb = std::ceil(b0 - 1e-9);
-        if (nb < b1) {
-            long beat = (long)std::llround(nb);
-            clickEnv = 1; clickPh = 0; clickFreq = (beat % proj.beatsPerBar == 0) ? 1600.f : 1050.f;
+    if (counting) {
+        const TimeSig& sig = proj.sigAt(recStart);
+        double total = proj.countIn * sig.beats(), at = total - preRoll * bpsamp;
+        click(0, at, at + n * bpsamp, sig);
+        countBeat.store((int)std::floor(at * sig.den / 4 + 1e-6) % sig.num + 1);
+        preRoll -= n;
+        if (preRoll <= 0) {
+            countBeat.store(0);
+            if (!recAudio) for (int p = 0; p < 128; p++) if (early[p] >= 0) { recOpen[p] = recStart; recVel[p] = early[p]; }
+            for (float& v : early) v = -1;
         }
+    } else if (play && proj.metronome && !offline.load()) {
+        int si = proj.sigIndex(b0);
+        double from = proj.sigStart(si), next = si + 1 < (int)proj.sigs.size() ? proj.sigStart(si + 1) : 1e18;
+        click(from, b0, std::min(b1, next), proj.sigs[si]);
+        if (next < b1) click(next, next, b1, proj.sigs[si + 1]);
     }
     float mv = proj.masterVol * proj.masterVol * 1.5f;
     for (int i = 0; i < n; i++) {
@@ -367,6 +767,11 @@ void Engine::renderBlock(const float* in, int n) {
     float pl = 0, pr = 0;
     for (int i = 0; i < n; i++) { pl = std::max(pl, std::fabs(mixL[i])); pr = std::max(pr, std::fabs(mixR[i])); }
     masterPeakL.store(std::max(masterPeakL.load(), pl)); masterPeakR.store(std::max(masterPeakR.load(), pr));
+    if (!offline.load()) {
+        if (play && !wasPlaying) loudness.reset();
+        if (play) loudness.process(mixL.data(), mixR.data(), n);
+        wasPlaying = play;
+    }
     if (play) posFrame += n;
     posBeatsA.store(posFrame * bpsamp);
 }
@@ -383,6 +788,7 @@ void Engine::setAudition(std::unique_ptr<Track> t) {
 void Engine::prepareTrack(Track& t) {
     if (t.inst) t.inst->prepare(sr);
     for (auto& f : t.fx) f->prepare(sr);
+    std::fill(t.align.l.begin(), t.align.l.end(), 0.f); std::fill(t.align.r.begin(), t.align.r.end(), 0.f);
     t.active.clear();
 }
 
@@ -398,6 +804,7 @@ void Engine::play() { playing.store(true); }
 void Engine::stop() {
     playing.store(false);
     std::lock_guard<std::mutex> lk(mtx);
+    preRoll = 0; countBeat.store(0);
     releaseAll();
 }
 
@@ -406,7 +813,13 @@ void Engine::setTempo(double bpm) {
     bpm = std::min(300.0, std::max(30.0, bpm));
     double beats = posFrame * bps(), ratio = bpm / proj.tempo;
     for (auto& t : proj.tracks)
-        for (Clip& c : t->clips) if (c.isAudio()) { c.len *= ratio; c.contentLen *= ratio; }
+        for (Clip& c : t->clips) {
+            if (!c.isAudio()) continue;
+            if (c.followTempo) {  // keeps its place in the bars; Studio renders the new length
+                c.stretch /= ratio; c.audioOffset /= ratio;
+                for (Take& k : c.takes) k.audioOffset /= ratio;
+            } else { c.len *= ratio; c.contentLen *= ratio; }
+        }
     proj.tempo = bpm;
     posFrame = (int64_t)std::llround(beats / bps());
 }
@@ -435,80 +848,167 @@ bool Engine::startRecording() {
     Track& t = *proj.tracks[sel];
     recAudio = t.type == Track::Audio;
     if (recAudio && !hasInput) return false;
-    recNotes.clear(); recL.clear(); recR.clear(); liveQ.clear();
+    recNotes.clear(); recL.clear(); recR.clear(); liveQ.clear(); recPasses.clear(); recWraps.clear();
+    for (float& v : early) v = -1;
+    punching = proj.punch && proj.loopEnd > proj.loopStart + 0.01;
+    bool cycle = !punching && proj.loopOn && proj.loopEnd > proj.loopStart + 0.01;
+    takesMode = cycle && proj.cycleTakes != 2 && (proj.cycleTakes == 1 || !t.inst || t.inst->type != "drums");
+    if (cycle) posFrame = (int64_t)std::llround(proj.loopStart / bps());
+    bool lead = false;  // the song itself leads into the punch
+    if (punching) {
+        double from = proj.barStart(std::max(0, proj.barAt(proj.loopStart + 1e-6) - std::max(1, proj.countIn)));
+        if (!playing.load() || posFrame * bps() >= proj.loopStart) { posFrame = (int64_t)std::llround(from / bps()); releaseAll(); }
+        lead = posFrame * bps() < proj.loopStart - 1e-6;
+    }
     if (recAudio) { recL.reserve((size_t)sr * 120); recR.reserve((size_t)sr * 120); }
     for (double& d : recOpen) d = -1;
     recStart = posFrame * bps();
+    posBeatsA.store(recStart);
+    preRoll = playing.load() || lead ? 0 : (int64_t)std::llround(proj.countIn * proj.sigAt(recStart).beats() / bps());
+    countBeat.store(preRoll > 0 ? 1 : 0);
     recording.store(true);
     playing.store(true);
     return true;
 }
 
-bool Engine::finishRecording(const std::string& recDir) {
-    if (!recording.load()) return false;
+int Engine::finishRecording(const std::string& recDir) {
+    if (!recording.load()) return -1;
     playing.store(false);
     recording.store(false);
     std::lock_guard<std::mutex> lk(mtx);
+    preRoll = 0; countBeat.store(0);
     releaseAll();
     int sel = selTrack.load();
-    if (sel < 0 || sel >= (int)proj.tracks.size()) return false;
+    if (sel < 0 || sel >= (int)proj.tracks.size()) return -1;
     Track& t = *proj.tracks[sel];
     double now = posFrame * bps();
+    auto takeName = [](size_t i) { return "Take " + std::to_string(i + 1); };
     if (!recAudio) {
         for (int p = 0; p < 128; p++) if (recOpen[p] >= 0) {
             recNotes.push_back({recOpen[p], std::max(0.05, now - recOpen[p]), p, recVel[p]});
             recOpen[p] = -1;
         }
-        if (recNotes.empty() || t.type != Track::Midi) return false;
-        double mn = 1e18, mx = 0;
-        for (const Note& n : recNotes) { mn = std::min(mn, n.start); mx = std::max(mx, n.start + n.len); }
-        int bpb = proj.beatsPerBar;
-        Clip c;
-        c.start = std::floor(mn / bpb) * bpb;
-        c.len = c.contentLen = std::max((double)bpb, std::ceil((mx - c.start) / bpb) * bpb);
-        c.name = t.name;
-        for (Note n : recNotes) { n.start -= c.start; c.notes.push_back(n); }
-        t.clips.push_back(std::move(c));
+        recPasses.push_back(std::move(recNotes));
         recNotes.clear();
-        return true;
+        if (punching) {
+            double in = proj.loopStart, out = std::min(proj.loopEnd, now);
+            Clip c;
+            for (Note n : recPasses.empty() ? std::vector<Note>() : recPasses.back()) {
+                double end = std::min(out, n.start + n.len);
+                if (n.start < in && n.start > in - 0.2 && end > in + 0.05) n.start = in;  // played a little early
+                if (n.start < in || n.start >= out) continue;
+                n.len = std::max(0.05, end - n.start); n.start -= in;
+                c.notes.push_back(n);
+            }
+            recPasses.clear();
+            if (c.notes.empty() || t.type != Track::Midi) return -1;
+            c.name = t.name; c.start = in; c.len = c.contentLen = out - in;
+            t.clear(in, out, 60.0 / proj.tempo);
+            t.clips.push_back(std::move(c));
+            return (int)t.clips.size() - 1;
+        }
+        std::vector<std::vector<Note>> passes;
+        for (auto& p : recPasses) if (!p.empty()) passes.push_back(std::move(p));
+        recPasses.clear();
+        if (passes.empty() || t.type != Track::Midi) return -1;
+        double mn = 1e18, mx = 0;
+        for (auto& p : passes) for (const Note& n : p) { mn = std::min(mn, n.start); mx = std::max(mx, n.start + n.len); }
+        Clip c;
+        c.name = t.name;
+        if (passes.size() > 1) { mn = proj.loopStart; mx = proj.loopEnd; }
+        c.start = proj.barFloor(mn);
+        c.len = c.contentLen = std::max(proj.sigAt(c.start).beats(), proj.barCeil(mx) - c.start);
+        for (size_t i = 0; i < passes.size(); i++) {
+            for (Note& n : passes[i]) n.start -= c.start;
+            if (passes.size() > 1) { Take k; k.name = takeName(i); if (i + 1 < passes.size()) k.notes = std::move(passes[i]); c.takes.push_back(std::move(k)); }
+        }
+        c.notes = std::move(passes.back());
+        c.take = std::max(0, (int)c.takes.size() - 1);
+        t.clips.push_back(std::move(c));
+        return (int)t.clips.size() - 1;
     }
-    if (recL.size() < (size_t)sr / 10 || t.type != Track::Audio) return false;
+    if (recL.size() < (size_t)sr / 10 || t.type != Track::Audio) return -1;
+    if (punching && std::min(proj.loopEnd, now) - proj.loopStart < 0.05) { recL.clear(); recR.clear(); return -1; }  // stopped before it began
     auto d = std::make_shared<AudioData>();
     d->L = std::move(recL); d->R = std::move(recR);
     recL.clear(); recR.clear();
     char name[128]; time_t tt = time(nullptr); struct tm tmv; localtime_r(&tt, &tmv);
-    strftime(name, sizeof(name), "take-%Y%m%d-%H%M%S.wav", &tmv);
-    d->path = recDir + "/" + name;
+    strftime(name, sizeof(name), "take-%Y%m%d-%H%M%S", &tmv);
+    for (int i = 1; i < 1000; i++) {  // never write over an earlier take
+        d->path = recDir + "/" + name + (i > 1 ? "-" + std::to_string(i) : "") + ".wav";
+        if (access(d->path.c_str(), F_OK) != 0) break;
+    }
     writeAudio(d->path, d->L, d->R, sr);
     d->buildPeaks();
+    if (punching) {
+        double spb = 60.0 / proj.tempo;
+        Clip c;
+        c.audio = d; c.name = "Punch"; c.start = proj.loopStart;
+        c.audioOffset = (proj.loopStart - recStart) * spb + ioLatency;
+        c.len = c.contentLen = std::min(std::min(proj.loopEnd, now) - c.start, ((double)d->frames() / sr - c.audioOffset) / spb);
+        if (c.len < 0.02) return -1;
+        t.clear(c.start, c.start + c.len, spb);
+        t.clips.push_back(std::move(c));
+        t.crossfade(t.clips.size() - 1, spb, sr);
+        return (int)t.clips.size() - 1;
+    }
+    double late = ioLatency * sr;  // what was played arrives this many frames after what was heard
+    if (!recWraps.empty()) {
+        std::vector<size_t> from{0};
+        from.insert(from.end(), recWraps.begin(), recWraps.end());
+        double pass = (proj.loopEnd - proj.loopStart) / bps(), last = d->frames() - (double)from.back() - late;
+        if (last < pass * 0.25) from.pop_back();
+        Clip c;
+        c.name = "Recording"; c.start = proj.loopStart; c.len = c.contentLen = proj.loopEnd - proj.loopStart;
+        c.audio = d;
+        for (size_t i = 0; i < from.size(); i++) { Take k; k.name = takeName(i); k.audio = d; k.audioOffset = (from[i] + late) / sr; c.takes.push_back(std::move(k)); }
+        c.take = (int)from.size() - 1;
+        if (c.take > 0 && from.size() == recWraps.size() + 1 && last < pass * 0.98) c.take--;  // prefer the last complete pass
+        c.audioOffset = c.takes[c.take].audioOffset; c.takes[c.take].audio.reset();
+        if (c.takes.size() == 1) c.takes.clear();
+        t.clips.push_back(std::move(c));
+        return (int)t.clips.size() - 1;
+    }
+    double start = std::max(0.0, recStart - ioLatency * proj.tempo / 60.0);
+    // Recording again from the same place adds a take to the earlier recording instead of a region on top of it.
+    for (size_t i = 0; i < t.clips.size() && proj.cycleTakes != 2; i++) {
+        Clip& c = t.clips[i];
+        if (!c.audio || c.isShaped() || std::fabs(c.start - start) > 0.02 || c.audio->path.compare(0, recDir.size(), recDir) != 0) continue;
+        if (c.takes.empty()) { Take k; k.name = takeName(0); c.takes.push_back(std::move(k)); c.take = 0; }
+        Take k; k.name = takeName(c.takes.size()); k.audio = d;
+        c.takes.push_back(std::move(k));
+        c.useTake((int)c.takes.size() - 1);
+        c.len = c.contentLen = std::max(c.len, d->frames() * bps());
+        return (int)i;
+    }
     Clip c;
     c.audio = d;
-    c.start = std::max(0.0, recStart - ioLatency * proj.tempo / 60.0);
+    c.start = start;
     c.len = c.contentLen = d->frames() * bps();
     c.name = "Recording";
     t.clips.push_back(std::move(c));
-    return true;
+    return (int)t.clips.size() - 1;
 }
 
 void Engine::renderOffline(std::vector<float>& L, std::vector<float>& R, double tailSec) {
     offline.store(true);
     std::lock_guard<std::mutex> lk(mtx);
     int64_t savedPos = posFrame;
-    bool savedPlay = playing.load();
+    updateRouting();
     for (auto& t : proj.tracks) prepareTrack(*t);
     limiter->reset();
-    posFrame = 0;
+    posFrame = 0; preRoll = 0;
     playing.store(true);
-    int64_t total = (int64_t)(songEnd() / bps() + tailSec * sr);
+    int64_t total = (int64_t)(songEnd() / bps() + tailSec * sr), skip = songDelay;
     L.assign((size_t)total, 0.f); R.assign((size_t)total, 0.f);
-    for (int64_t done = 0; done < total;) {
+    for (int64_t done = -skip; done < total;) {
         int n = (int)std::min<int64_t>(64, total - done);
         renderBlock(nullptr, n);
-        std::memcpy(&L[(size_t)done], mixL.data(), sizeof(float) * n);
-        std::memcpy(&R[(size_t)done], mixR.data(), sizeof(float) * n);
+        for (int i = (int)std::max<int64_t>(0, -done); i < n; i++) { L[(size_t)(done + i)] = mixL[i]; R[(size_t)(done + i)] = mixR[i]; }
+        if (tap) tap(n);
         done += n;
     }
-    playing.store(savedPlay && false);
+    playing.store(false);
     releaseAll();
     for (auto& t : proj.tracks) prepareTrack(*t);
     posFrame = savedPos;
@@ -528,7 +1028,76 @@ bool Engine::exportMix(const std::string& path, std::string* err) {
     while (end > 1 && std::fabs(L[end - 1]) < 1e-4f && std::fabs(R[end - 1]) < 1e-4f) end--;
     end = std::min(L.size(), end + (size_t)sr / 4);
     L.resize(end); R.resize(end);
+    Loudness m; m.prepare(sr); m.process(L.data(), R.data(), (int)end);
+    exportLufs = m.integrated; exportPeak = m.truePeak;
     return writeAudio(path, L, R, sr, err);
+}
+
+// One name per track: "03 Warm Pad". Empty for tracks that are not exported.
+std::vector<std::string> Engine::stemNames() const {
+    bool solo = false, bSolo = false;
+    for (auto& t : proj.tracks) (t->type == Track::Bus ? bSolo : solo) |= t->solo;
+    std::vector<std::string> out;
+    for (size_t i = 0; i < proj.tracks.size(); i++) {
+        const Track& t = *proj.tracks[i];
+        bool bus = t.type == Track::Bus, used = !t.clips.empty(), group = false;
+        if (bus) for (auto& o : proj.tracks) {
+            group |= o->out == t.id;
+            for (const Send& s : o->sends) used |= s.bus == t.id && s.level > 0;
+        }
+        out.push_back("");
+        if (t.mute || !(used || group) || (bus ? bSolo && !t.solo : solo && !t.solo)) continue;
+        std::string n;
+        for (char ch : t.name) n += (unsigned char)ch < 32 || strchr("/\\:*?\"<>|", ch) ? '-' : ch;
+        while (n.size() > 80 || (!n.empty() && (n.back() & 0xC0) == 0x80 && n.size() > 77)) n.pop_back();
+        char num[16]; snprintf(num, sizeof(num), "%02d ", (int)i + 1);
+        out.back() = num + (n.empty() ? "Track" : n) + (group ? " (group)" : "");
+    }
+    return out;
+}
+
+SNDFILE* openStemFile(const std::string& path, int sr, std::string* err) {
+    SNDFILE* f = nullptr;
+    if (path.size() > 4 && path.substr(path.size() - 4) == ".wav") {  // single tracks may be louder than 0 dB; floating point keeps that
+        SF_INFO info{}; info.samplerate = sr; info.channels = 2; info.format = SF_FORMAT_WAV | SF_FORMAT_FLOAT;
+        f = sf_open(path.c_str(), SFM_WRITE, &info);
+        if (!f && err) *err = sf_strerror(nullptr);
+        if (f) sf_command(f, SFC_SET_ADD_PEAK_CHUNK, nullptr, SF_FALSE);  // it holds the time of day: the same song would never give the same file twice
+    } else f = openAudioFile(path, sr, err);
+    if (f) sf_command(f, SFC_SET_CLIPPING, nullptr, SF_TRUE);
+    return f;
+}
+
+bool Engine::exportStems(const std::string& dir, const std::string& ext, std::vector<std::string>* files, std::string* err) {
+    std::vector<std::string> names;
+    { std::lock_guard<std::mutex> lk(mtx); names = stemNames(); }
+    bool any = false;
+    for (std::string& n : names) if (!n.empty()) { any = true; n = dir + "/" + n + "." + ext; if (files) files->push_back(n); }
+    if (!any) { if (err) *err = "There is no track to export"; return false; }
+#ifdef TONEWRIGHT_RUST
+    if (useRustMedia()) return exportFast("", err, &names);
+#endif
+    std::vector<SNDFILE*> out;
+    bool ok = true;
+    for (const std::string& n : names) { out.push_back(n.empty() ? nullptr : openStemFile(n, sr, err)); ok &= n.empty() || out.back(); }
+    if (ok) {
+        int64_t done = 0;
+        float g = proj.masterVol * proj.masterVol * 1.5f, x[128];
+        tap = [&](int n) {
+            for (size_t t = 0; t < out.size(); t++) if (out[t]) {
+                int k = 0;
+                for (int i = 0; i < n; i++) if (done + i >= songDelay) { x[k * 2] = proj.tracks[t]->outL[i] * g; x[k * 2 + 1] = proj.tracks[t]->outR[i] * g; k++; }
+                if (k && sf_writef_float(out[t], x, k) != k) ok = false;
+            }
+            done += n;
+        };
+        std::vector<float> L, R;
+        renderOffline(L, R, 3.0);
+        tap = nullptr;
+        if (!ok && err) *err = "The files could not be written completely. Is the disk full?";
+    }
+    for (SNDFILE* f : out) if (f && sf_close(f) != 0) ok = false;
+    return ok;
 }
 
 // ---------------------------------------------------------------------------------------

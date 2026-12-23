@@ -10,8 +10,8 @@
 #include <QSet>
 #include <QWidget>
 
-class QLabel; class QSlider; class QToolButton; class QScrollArea; class QVBoxLayout; class QHBoxLayout;
-class QFormLayout; class QCheckBox; class QPushButton; class QTreeWidget; class QListWidget; class QComboBox; class QDoubleSpinBox; class QTabWidget; class QTimer;
+class QLineEdit; class QLabel; class QSlider; class QToolButton; class QScrollArea; class QVBoxLayout; class QHBoxLayout;
+class QFrame; class QFormLayout; class QCheckBox; class QPushButton; class QTreeWidget; class QListWidget; class QComboBox; class QDoubleSpinBox; class QTabWidget; class QTimer;
 
 namespace theme {
 const QColor bg("#16181d"), panel("#1f2229"), panel2("#272b34"), line("#343946"), text("#e6e8ee"),
@@ -30,6 +30,7 @@ public:
     QSize sizeHint() const override { return compact ? QSize(30, 30) : QSize(70, 84); }
     bool compact = false;
 signals:
+    void automate();  // chosen from the right-click menu
     void changed();
     void released();
 protected:
@@ -39,6 +40,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent*) override;
     void mouseDoubleClickEvent(QMouseEvent*) override;
     void wheelEvent(QWheelEvent*) override;
+    void contextMenuEvent(QContextMenuEvent*) override;
 private:
     Param* param = nullptr;
     QString label; float* val = nullptr; float mn = 0, mx = 1, def = 0;
@@ -63,7 +65,8 @@ protected:
     void contextMenuEvent(QContextMenuEvent*) override;
 private:
     Studio* st; int idx;
-    QLabel* nameLbl; QLabel* subLbl; QToolButton* muteBtn; QToolButton* soloBtn; QSlider* vol; Knob* pan;
+    void automationMenu();
+    QLabel* nameLbl; QLabel* subLbl; QToolButton* muteBtn; QToolButton* soloBtn; QToolButton* autoBtn; QSlider* vol; Knob* pan;
     float mL = 0, mR = 0;
     void rename();
 };
@@ -78,7 +81,7 @@ public:
     void updateMeters();
     void refreshSelection();
 signals:
-    void addTrackRequested(int kind);  // 0 instrument, 1 drums, 2 audio
+    void addTrackRequested(int kind);  // 0 instrument, 1 drums, 2 audio, 3 shared effect
 private:
     Studio* st; QScrollArea* area; QWidget* inner; QVBoxLayout* lay;
     QList<TrackHeader*> headers;
@@ -87,7 +90,8 @@ private:
 class ArrangeView : public QAbstractScrollArea {
     Q_OBJECT
 public:
-    static constexpr int RULER = 30, TRACKH = 72;
+    static constexpr int RULER = 44, TRACKH = 72;
+    int beatToX(double b) const;
     explicit ArrangeView(Studio* st, QWidget* parent = nullptr);
     void refresh();
     void setPlayhead(double beats);
@@ -95,6 +99,8 @@ public:
     void deleteSelected();
     void duplicateSelected();
     void splitSelected();
+    void gainDialog();
+    void crossfadeSelected();
 signals:
     void openEditor();
 protected:
@@ -112,13 +118,26 @@ protected:
 private:
     Studio* st;
     double ppb = 22, playhead = 0;
-    enum Drag { None, Move, Resize, LoopExt, Seek, LoopRegion } drag = None;
+    enum Drag { None, Move, Resize, LoopExt, Seek, LoopRegion, Stretch, Point, FadeIn, FadeOut, Mark } drag = None;
+    int laneTrack = -1, lanePoint = -1;  // automation point being dragged
+    double origStretch = 1;
+    AutoLane* laneShown(int t) const;
+    QPointF lanePos(int t, const AutoPoint& p) const;
+    float laneValue(int t, int y) const;
+    int pointAt(int t, const QPoint& p) const;
+    void paintLane(QPainter& p, int t);
+    QRect takeBadge(int t, const Clip& c) const;
+    void takeMenu(const QPoint& at);
+    void stretchDialog();
+    QRect fadeHandle(int t, const Clip& c, bool out) const;
+    int markerAt(const QPoint& p) const;  // in the ruler, -1 = none
+    int markDrag = -1;
     QPoint pressPos; double pressBeat = 0, origStart = 0, origLen = 0; bool moved = false;
     double xToBeat(int x) const;
-    int beatToX(double b) const;
     int trackAt(int y) const;
     bool hitClip(const QPoint& p, int& t, int& c, int& zone) const;
     void updateBars();
+    void rulerMenu(const QPoint& at, double beat);
     QRect clipRect(int t, const Clip& c) const;
 };
 
@@ -184,6 +203,32 @@ public:
 private:
     Studio* st; QScrollArea* area; QLabel* title;
     QWidget* makeCard(Plugin* p, int fxIndex);
+};
+
+class MixerPanel : public QWidget {
+    Q_OBJECT
+public:
+    MixerPanel(Studio* st, QWidget* parent = nullptr);
+    ~MixerPanel() override;
+    void rebuild();
+    void tick(float masterL, float masterR);
+protected:
+    bool eventFilter(QObject* o, QEvent* e) override;
+private:
+    struct Strip;
+    Studio* st; QScrollArea* area; QWidget* master; QLabel *masterDb, *lufsI, *lufsS, *lufsM, *peak;
+    std::vector<Strip*> strips;
+    std::vector<std::unique_ptr<float>> level;  // what the send knobs show
+};
+
+class PluginDialog : public QDialog {
+    Q_OBJECT
+public:
+    PluginDialog(bool instruments, QWidget* parent);
+    PluginInfo chosen() const;
+private:
+    bool inst; QLineEdit* search; QTreeWidget* tree; QLabel* status; QPushButton* ok;
+    void fill();
 };
 
 class LibraryPanel : public QWidget {
@@ -271,16 +316,21 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(Studio* st);
     bool openPath(const QString& path);
+    void offerRecovery();  // asks about work left behind by a crash
+    void enableAutosave();
 protected:
     bool eventFilter(QObject* o, QEvent* e) override;
     void closeEvent(QCloseEvent* e) override;
 private:
     Studio* st;
     HeaderColumn* headers; ArrangeView* arrange; EditorPanel* editor; PluginPanel* plugins; LibraryPanel* library;
+    MixerPanel* mixer; QToolButton* writeBtn;
     LoopBrowser* loopBrowser; KeyboardWidget* keyboard; QTabWidget* tabs;
+    QToolButton *sigBtn, *countBtn;
+    QList<QAction*> countActs, takeActs;
     QLabel* posLbl; QDoubleSpinBox* tempoBox; QToolButton *playBtn, *recBtn, *loopBtn, *metroBtn;
     QSlider* masterSlider; QWidget* masterMeter; QLabel* statusLbl;
-    QAction *undoAct, *redoAct, *typingAct;
+    QAction *undoAct, *redoAct, *typingAct, *punchAct;
     QTimer* timer;
     float mPeakL = 0, mPeakR = 0;
     void buildMenus();
@@ -292,6 +342,9 @@ private:
     bool saveProject(bool as);
     void addTrackKind(int kind);
     void exportMix();
+    void exportTracks();
+    void importMidiFile(const QString& path);
+    void showTimeSigMenu(QWidget* at);
     void importAudio();
     void showController();
     ControllerDialog* controllerDlg = nullptr;

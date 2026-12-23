@@ -1,23 +1,22 @@
-//! Song export: tracks render side by side, are mixed in order, and are encoded while the next part renders.
+//! Song export: groups of tracks render side by side, are then mixed, and are encoded while the next part renders.
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{mpsc, Mutex};
+use std::sync::mpsc;
 use std::thread;
 
 /// Frames per part: a multiple of the engine's 64-frame block, so the result does not depend on it.
-const PART: usize = 64 * 1500;
+pub const PART: usize = 64 * 1500;
 /// Quieter than this counts as silence at the end of the song.
 const SILENCE: f32 = 1e-4;
 
 pub fn run(
-    tracks: usize,
+    groups: usize,
     frames: usize,
     tail: usize,
-    render: &(dyn Fn(usize, &mut [f32], &mut [f32]) + Sync),
+    render: &(dyn Fn(usize, usize) + Sync),
     master: &mut dyn FnMut(&mut [f32], &mut [f32]),
     encode: &(dyn Fn(&[f32]) -> bool + Sync),
 ) -> bool {
-    let threads = thread::available_parallelism().map_or(1, |n| n.get()).min(tracks).max(1);
-    let stems: Vec<_> = (0..tracks).map(|_| Mutex::new((vec![0f32; PART], vec![0f32; PART]))).collect();
+    let threads = thread::available_parallelism().map_or(1, |n| n.get()).min(groups).max(1);
     let (send, parts) = mpsc::sync_channel::<Vec<f32>>(2);
     thread::scope(|s| {
         let writer = s.spawn(move || parts.into_iter().all(|p| encode(&p)));
@@ -28,23 +27,15 @@ pub fn run(
             let n = PART.min(frames - done);
             let next = AtomicUsize::new(0);
             let work = || loop {
-                let t = next.fetch_add(1, Relaxed);
-                let Some(stem) = stems.get(t) else { break };
-                let (l, r) = &mut *stem.lock().unwrap();
-                render(t, &mut l[..n], &mut r[..n]);
+                let g = next.fetch_add(1, Relaxed);
+                if g >= groups { break }
+                render(g, n);
             };
             thread::scope(|s| {
                 for _ in 1..threads { s.spawn(work); }
                 work();
             });
             let (l, r) = (&mut l[..n], &mut r[..n]);
-            l.fill(0.0);
-            r.fill(0.0);
-            for stem in &stems {
-                let stem = stem.lock().unwrap();
-                for (a, b) in l.iter_mut().zip(&stem.0) { *a += b; }
-                for (a, b) in r.iter_mut().zip(&stem.1) { *a += b; }
-            }
             master(l, r);
             let ready = end.push(l, r);
             if !ready.is_empty() && send.send(ready).is_err() { break; } // the writer gave up
@@ -80,14 +71,22 @@ impl Trim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
+    /// Exports a song whose tracks are described by `sound(track, frame)`; the right side is the left one inverted.
     fn song(tracks: usize, frames: usize, sound: impl Fn(usize, usize) -> f32 + Sync) -> Vec<f32> {
-        let pos: Vec<_> = (0..tracks).map(|_| AtomicUsize::new(0)).collect();
+        let bufs: Vec<_> = (0..tracks).map(|_| Mutex::new((0usize, Vec::new()))).collect();
         let out = Mutex::new(Vec::new());
-        assert!(run(tracks, frames, 100, &|t, l, r| {
-            let p = pos[t].fetch_add(l.len(), Relaxed);
-            for i in 0..l.len() { l[i] = sound(t, p + i); r[i] = -l[i]; }
-        }, &mut |l, _| for v in l { *v *= 0.5 }, &|x| { out.lock().unwrap().extend_from_slice(x); true }));
+        assert!(run(tracks, frames, 100, &|t, n| {
+            let (pos, buf) = &mut *bufs[t].lock().unwrap();
+            *buf = (0..n).map(|i| sound(t, *pos + i)).collect();
+            *pos += n;
+        }, &mut |l, r| {
+            for i in 0..l.len() {
+                let sum: f32 = bufs.iter().map(|b| b.lock().unwrap().1[i]).fold(0.0, |a, b| a + b);
+                (l[i], r[i]) = (sum * 0.5, -sum);
+            }
+        }, &|x| { out.lock().unwrap().extend_from_slice(x); true }));
         out.into_inner().unwrap()
     }
 
@@ -114,7 +113,6 @@ mod tests {
     }
     #[test]
     fn reports_a_failed_write() {
-        let quiet = &mut |_: &mut [f32], _: &mut [f32]| {};
-        assert!(!run(1, PART * 20, 0, &|_, l, _| l.fill(1.0), quiet, &|_| false));
+        assert!(!run(1, PART * 20, 0, &|_, _| {}, &mut |l, _| l.fill(1.0), &|_| false));
     }
 }

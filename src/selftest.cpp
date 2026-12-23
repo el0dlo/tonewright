@@ -1,5 +1,5 @@
 // Scripted end-to-end check of the model and UI (run with: tonewright --selftest [audiofile]).
-#include "ui.h"
+#include "selftest.h"
 #include <QApplication>
 #include <QDir>
 #include <QFile>
@@ -13,8 +13,7 @@
 #include <cstdio>
 #include <sndfile.h>
 
-static int fails = 0;
-#define CHECK(c) do { if (!(c)) { fails++; fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+int fails = 0;
 
 static void mouse(QWidget* w, QEvent::Type t, QPoint p, Qt::MouseButton b = Qt::LeftButton, Qt::KeyboardModifiers m = Qt::NoModifier) {
     QMouseEvent e(t, QPointF(p), QPointF(w->mapToGlobal(p)), b, t == QEvent::MouseButtonRelease ? Qt::NoButton : b, m);
@@ -26,7 +25,7 @@ static void drag(QWidget* w, QPoint a, QPoint b) {
     mouse(w, QEvent::MouseMove, b);
     mouse(w, QEvent::MouseButtonRelease, b);
 }
-static void pump(Engine& e, int frames) {
+void pump(Engine& e, int frames) {
     std::vector<float> in(512 * 2, 0.25f), out(512 * 2);
     for (int done = 0; done < frames; done += 256) e.audioCallback(in.data(), out.data(), 256);
 }
@@ -89,6 +88,14 @@ static void checkFastMedia() {
 }
 
 int runSelfTest(MainWindow& win, Studio& st, const QString& audioFile) {
+    QTemporaryDir data;  // autosaves and recordings of the test stay away from the user's own
+    qputenv("XDG_DATA_HOME", data.path().toLocal8Bit());
+    if (!qEnvironmentVariableIsEmpty("TONEWRIGHT_SELFTEST_PART")) {
+        checkFeatures(win, st);
+        st.dirty = false;
+        fprintf(stderr, fails ? "SELFTEST: %d FAILURES\n" : "SELFTEST: this part passed\n", fails);
+        return fails ? 1 : 0;
+    }
     auto* arr = win.findChild<ArrangeView*>();
     auto* roll = win.findChild<PianoRoll*>();
     auto* tabs = win.findChild<QTabWidget*>();
@@ -117,7 +124,7 @@ int runSelfTest(MainWindow& win, Studio& st, const QString& audioFile) {
     st.selectTrack(0); ev();
     for (const TypeInfo& t : effectTypes()) {
         auto fx = makeEffect(t.type); fx->prepare(st.eng.sr);
-        { auto lk = st.lock(); st.track(0)->fx.push_back(std::move(fx)); }
+        { auto lk = st.lock(); st.track(0)->addEffect(std::move(fx)); }
         st.commit(true); ev();
     }
     st.togglePlay(); pump(st.eng, 24000); st.togglePlay();
@@ -169,6 +176,7 @@ int runSelfTest(MainWindow& win, Studio& st, const QString& audioFile) {
     // MIDI recording
     st.selectTrack(0); st.eng.seek(0); ev();
     size_t c0 = st.track(0)->clips.size();
+    st.eng.proj.countIn = 0;
     st.toggleRecord();
     CHECK(st.eng.recording.load());
     pump(st.eng, 9600); st.eng.liveNote(60, 0.8f, true); pump(st.eng, 24000); st.eng.liveNote(60, 0, false);
@@ -359,6 +367,8 @@ int runSelfTest(MainWindow& win, Studio& st, const QString& audioFile) {
     st.newProject(true); ev();
     st.dirty = false;
     checkFastMedia();
+    checkFeatures(win, st);
+    st.dirty = false;
     fprintf(stderr, fails ? "SELFTEST: %d FAILURES\n" : "SELFTEST: all checks passed\n", fails);
     return fails ? 1 : 0;
 }

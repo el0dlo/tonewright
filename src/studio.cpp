@@ -1,12 +1,16 @@
 #include "studio.h"
+#include <QTimer>
+#include "midifile.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <cmath>
+#include <set>
 
 Studio::Studio(QObject* parent) : QObject(parent) {
     resetMidiMap();
@@ -43,6 +47,7 @@ void Studio::selectClip(int t, int c) {
 // Serialization
 // ---------------------------------------------------------------------------------------
 static QJsonObject pluginToJson(const Plugin& p) {
+    if (auto* h = dynamic_cast<const HostedPart*>(&p)) return h->toJson(p);
     QJsonObject o, params;
     o["type"] = QString::fromStdString(p.type);
     for (const Param& pr : p.params) params[QString::fromStdString(pr.id)] = pr.v;
@@ -61,28 +66,74 @@ static void pluginParams(Plugin& p, const QJsonObject& o) {
     for (auto it = params.begin(); it != params.end(); ++it) p.set(it.key().toStdString(), (float)it.value().toDouble());
 }
 
+static QJsonArray notesToJson(const std::vector<Note>& v) {
+    QJsonArray notes;
+    for (const Note& n : v) notes.append(QJsonArray{n.start, n.len, n.pitch, n.vel});
+    return notes;
+}
+
+static std::vector<Note> notesFromJson(const QJsonValue& v) {
+    std::vector<Note> out;
+    for (const QJsonValue& nv : v.toArray()) {
+        QJsonArray na = nv.toArray();
+        if (na.size() < 4) continue;
+        Note n; n.start = na[0].toDouble(); n.len = na[1].toDouble(); n.pitch = na[2].toInt(); n.vel = (float)na[3].toDouble();
+        if (n.pitch < 0 || n.pitch > 127 || !(n.len > 0)) continue;
+        out.push_back(n);
+    }
+    return out;
+}
+
 QByteArray Studio::serialize() {
     const Project& pr = eng.proj;
     QJsonObject root;
     root["app"] = "Tonewright Studio";
-    root["version"] = 1;
+    root["version"] = 2;
     root["tempo"] = pr.tempo;
     root["masterVol"] = pr.masterVol;
     root["loopOn"] = pr.loopOn;
     root["loopStart"] = pr.loopStart;
     root["loopEnd"] = pr.loopEnd;
     root["metronome"] = pr.metronome;
+    root["countIn"] = pr.countIn;
+    root["cycleTakes"] = pr.cycleTakes;
+    if (pr.punch) root["punch"] = true;
+    if (!pr.markers.empty()) {
+        QJsonArray m;
+        for (const Marker& k : pr.markers) m.append(QJsonArray{k.beat, QString::fromStdString(k.name)});
+        root["markers"] = m;
+    }
+    QJsonArray sigs;
+    for (const TimeSig& s : pr.sigs) sigs.append(QJsonArray{s.bar, s.num, s.den});
+    root["timeSignatures"] = sigs;
     QJsonArray tracks;
     for (auto& tp : pr.tracks) {
         const Track& t = *tp;
         QJsonObject o;
-        o["type"] = t.type == Track::Midi ? "midi" : "audio";
+        o["type"] = t.type == Track::Midi ? "midi" : (t.type == Track::Bus ? "bus" : "audio");
+        o["id"] = t.id;
+        if (t.out) o["out"] = t.out;
+        if (!t.sends.empty()) {
+            QJsonArray sends;
+            for (const Send& s : t.sends) sends.append(QJsonArray{s.bus, s.level});
+            o["sends"] = sends;
+        }
+        if (!t.lanes.empty()) {
+            QJsonArray lanes;
+            for (const AutoLane& l : t.lanes) {
+                QJsonArray pts;
+                for (const AutoPoint& p : l.pts) pts.append(QJsonArray{p.beat, p.v});
+                lanes.append(QJsonObject{{"target", QString::fromStdString(l.target)}, {"on", l.on}, {"points", pts}});
+            }
+            o["automation"] = lanes;
+        }
+        if (t.showLane >= 0) o["showAutomation"] = t.showLane;
         o["name"] = QString::fromStdString(t.name);
         o["patch"] = QString::fromStdString(t.patch);
         o["color"] = t.color; o["vol"] = t.vol; o["pan"] = t.pan; o["mute"] = t.mute; o["solo"] = t.solo;
         if (t.inst) o["inst"] = instToJson(*t.inst);
         QJsonArray fx;
-        for (auto& f : t.fx) { QJsonObject fo = pluginToJson(*f); fo["bypass"] = f->bypass; fx.append(fo); }
+        for (auto& f : t.fx) { QJsonObject fo = pluginToJson(*f); fo["bypass"] = f->bypass; fo["id"] = f->id; if (f->key) fo["sidechain"] = f->key; fx.append(fo); }
         o["fx"] = fx;
         QJsonArray clips;
         for (const Clip& c : t.clips) {
@@ -92,10 +143,23 @@ QByteArray Studio::serialize() {
             if (c.audio) {
                 co["audio"] = QString::fromStdString(c.audio->path);
                 co["offset"] = c.audioOffset; co["gain"] = c.gain;
-            } else {
-                QJsonArray notes;
-                for (const Note& n : c.notes) notes.append(QJsonArray{n.start, n.len, n.pitch, n.vel});
-                co["notes"] = notes;
+                if (c.stretch != 1) co["stretch"] = c.stretch;
+                if (c.pitch != 0) co["pitch"] = c.pitch;
+                if (c.followTempo) co["followTempo"] = true;
+                if (c.fadeIn > 0) co["fadeIn"] = c.fadeIn;
+                if (c.fadeOut > 0) co["fadeOut"] = c.fadeOut;
+            } else co["notes"] = notesToJson(c.notes);
+            if (!c.takes.empty()) {
+                QJsonArray takes;
+                for (size_t i = 0; i < c.takes.size(); i++) {
+                    const Take& k = c.takes[i];
+                    QJsonObject to{{"name", QString::fromStdString(k.name)}};
+                    if ((int)i == c.take) {}
+                    else if (k.audio) { to["audio"] = QString::fromStdString(k.audio->path); to["offset"] = k.audioOffset; }
+                    else to["notes"] = notesToJson(k.notes);
+                    takes.append(to);
+                }
+                co["takes"] = takes; co["take"] = c.take;
             }
             clips.append(co);
         }
@@ -115,11 +179,25 @@ bool Studio::deserialize(const QByteArray& data, QString* err) {
 
     // Build the new track list outside the lock (audio files may need loading), then swap it in.
     std::vector<std::unique_ptr<Track>> tracks;
-    QStringList missing;
+    QStringList missing, absent;
+    hosts.beginLoad(); hosts.rate = eng.sr;
     for (const QJsonValue& tv : root["tracks"].toArray()) {
         QJsonObject o = tv.toObject();
         auto t = std::make_unique<Track>();
-        t->type = o["type"].toString() == "audio" ? Track::Audio : Track::Midi;
+        QString kind = o["type"].toString();
+        t->type = kind == "audio" ? Track::Audio : (kind == "bus" ? Track::Bus : Track::Midi);
+        t->id = o["id"].toInt(); t->out = o["out"].toInt();
+        for (const QJsonValue& sv : o["sends"].toArray())
+            t->sends.push_back({sv.toArray()[0].toInt(), std::min(1.f, std::max(0.f, (float)sv.toArray()[1].toDouble()))});
+        for (const QJsonValue& lv : o["automation"].toArray()) {
+            QJsonObject lo = lv.toObject();
+            AutoLane l; l.target = lo["target"].toString().toStdString(); l.on = lo["on"].toBool(true);
+            for (const QJsonValue& pv : lo["points"].toArray())
+                l.pts.push_back({std::max(0.0, pv.toArray()[0].toDouble()), std::min(1.f, std::max(0.f, (float)pv.toArray()[1].toDouble()))});
+            std::stable_sort(l.pts.begin(), l.pts.end(), [](const AutoPoint& a, const AutoPoint& b) { return a.beat < b.beat; });
+            t->lanes.push_back(std::move(l));
+        }
+        t->showLane = std::min((int)t->lanes.size() - 1, o["showAutomation"].toInt(-1));
         t->name = o["name"].toString().toStdString();
         t->patch = o["patch"].toString().toStdString();
         t->color = o["color"].toInt();
@@ -127,8 +205,13 @@ bool Studio::deserialize(const QByteArray& data, QString* err) {
         t->mute = o["mute"].toBool(); t->solo = o["solo"].toBool();
         if (t->type == Track::Midi) {
             QJsonObject io = o["inst"].toObject();
-            t->inst = makeInstrument(io["type"].toString("synth").toStdString());
-            pluginParams(*t->inst, io);
+            if (io["type"].toString() == "outside") {
+                std::string why; t->inst = hosts.instrument(io, &why);
+                if (!why.empty()) absent << QString::fromStdString(why);
+            } else {
+                t->inst = makeInstrument(io["type"].toString("synth").toStdString());
+                pluginParams(*t->inst, io);
+            }
             if (io.contains("sample")) {
                 t->inst->sample = loadAudio(io["sample"].toString().toStdString(), eng.sr);
                 if (!t->inst->sample) missing << io["sample"].toString();
@@ -136,11 +219,15 @@ bool Studio::deserialize(const QByteArray& data, QString* err) {
         }
         for (const QJsonValue& fv : o["fx"].toArray()) {
             QJsonObject fo = fv.toObject();
-            auto f = makeEffect(fo["type"].toString().toStdString());
+            std::unique_ptr<Effect> f;
+            if (fo["type"].toString() == "outside") {
+                std::string why; f = hosts.effect(fo, &why);
+                if (!why.empty()) absent << QString::fromStdString(why);
+            } else if ((f = makeEffect(fo["type"].toString().toStdString()))) pluginParams(*f, fo);
             if (!f) continue;
-            pluginParams(*f, fo);
             f->bypass = fo["bypass"].toBool();
-            t->fx.push_back(std::move(f));
+            f->id = fo["id"].toInt(); f->key = fo["sidechain"].toInt();
+            t->addEffect(std::move(f));
         }
         for (const QJsonValue& cv : o["clips"].toArray()) {
             QJsonObject co = cv.toObject();
@@ -153,34 +240,71 @@ bool Studio::deserialize(const QByteArray& data, QString* err) {
                 c.audio = loadAudio(path.toStdString(), eng.sr);
                 if (!c.audio) { missing << path; continue; }
                 c.audioOffset = co["offset"].toDouble(); c.gain = (float)co["gain"].toDouble(1);
-            } else {
-                for (const QJsonValue& nv : co["notes"].toArray()) {
-                    QJsonArray na = nv.toArray();
-                    if (na.size() < 4) continue;
-                    Note n; n.start = na[0].toDouble(); n.len = na[1].toDouble(); n.pitch = na[2].toInt(); n.vel = (float)na[3].toDouble();
-                    if (n.pitch < 0 || n.pitch > 127 || !(n.len > 0)) continue;
-                    c.notes.push_back(n);
-                }
+                c.stretch = std::min(8.0, std::max(0.125, co["stretch"].toDouble(1)));
+                c.pitch = std::min(36.f, std::max(-36.f, (float)co["pitch"].toDouble()));
+                c.followTempo = co["followTempo"].toBool();
+                c.fadeIn = std::min(c.len, std::max(0.0, co["fadeIn"].toDouble())); c.fadeOut = std::min(c.len, std::max(0.0, co["fadeOut"].toDouble()));
+            } else c.notes = notesFromJson(co["notes"]);
+            for (const QJsonValue& kv : co["takes"].toArray()) {
+                QJsonObject ko = kv.toObject();
+                Take k; k.name = ko["name"].toString().toStdString();
+                if (ko.contains("audio")) {
+                    k.audio = loadAudio(ko["audio"].toString().toStdString(), eng.sr);
+                    if (!k.audio) missing << ko["audio"].toString();
+                    k.audioOffset = ko["offset"].toDouble();
+                } else k.notes = notesFromJson(ko["notes"]);
+                c.takes.push_back(std::move(k));
             }
+            c.take = std::max(0, std::min((int)c.takes.size() - 1, co["take"].toInt()));
+            // a take whose file is missing cannot be chosen
+            for (int i = (int)c.takes.size() - 1; i >= 0 && c.audio; i--) if (i != c.take && !c.takes[i].audio) c.dropTake(i);
             t->clips.push_back(std::move(c));
         }
         eng.prepareTrack(*t);
         tracks.push_back(std::move(t));
     }
+    // Track numbers must be unique, and everything that refers to one must point at something that exists.
+    std::set<int> used;
+    int next = 0;
+    for (auto& t : tracks) next = std::max(next, t->id);
+    for (auto& t : tracks) if (t->id <= 0 || !used.insert(t->id).second) used.insert(t->id = ++next);
+    auto isBus = [&](int id) { for (auto& t : tracks) if (t->id == id) return t->type == Track::Bus; return false; };
+    for (auto& t : tracks) {
+        if (t->type == Track::Bus) { t->clips.clear(); t->sends.clear(); t->out = 0; }
+        if (!isBus(t->out)) t->out = 0;
+        for (size_t i = 0; i < t->sends.size();) if (!isBus(t->sends[i].bus)) t->sends.erase(t->sends.begin() + (long)i); else i++;
+        for (auto& f : t->fx) if (f->key && (!used.count(f->key) || isBus(f->key) || f->key == t->id)) f->key = 0;
+    }
+    std::vector<TimeSig> sigs;
+    {
+        Project m;
+        for (const QJsonValue& v : root["timeSignatures"].toArray()) if (m.sigs.size() < 1000) { QJsonArray a = v.toArray(); if (a[1].toInt() > 0) m.setSig(a[0].toInt(), a[1].toInt(), a[2].toInt()); }
+        sigs = m.sigs;
+    }
     {
         auto lk = lock();
         Project& pr = eng.proj;
         pr.tracks.swap(tracks);
+        pr.sigs = sigs;
+        pr.punch = root["punch"].toBool();
+        pr.markers.clear();
+        for (const QJsonValue& v : root["markers"].toArray()) { QJsonArray a = v.toArray(); if (pr.markers.size() < 1000) pr.markers.push_back({std::max(0.0, a[0].toDouble()), a[1].toString().left(200).toStdString()}); }
+        std::stable_sort(pr.markers.begin(), pr.markers.end(), [](const Marker& a, const Marker& b) { return a.beat < b.beat; });
+        pr.countIn = std::min(4, std::max(0, root["countIn"].toInt(1)));
+        pr.cycleTakes = std::min(2, std::max(0, root["cycleTakes"].toInt()));
         pr.tempo = std::min(300.0, std::max(30.0, root["tempo"].toDouble(120)));
         pr.masterVol = (float)root["masterVol"].toDouble(0.8);
         pr.loopOn = root["loopOn"].toBool();
         pr.loopStart = root["loopStart"].toDouble(); pr.loopEnd = root["loopEnd"].toDouble(16);
         pr.metronome = root["metronome"].toBool();
         if (eng.selTrack.load() >= (int)pr.tracks.size()) eng.selTrack.store(std::max(0, (int)pr.tracks.size() - 1));
+        eng.updateRouting();
     }
+    updateShapes();
     // old tracks are destroyed here, outside the lock
     if (!curClip()) { selClipTrack = -1; selClip = -1; }
     if (!missing.isEmpty()) emit message("Missing audio files: " + missing.join(", "));
+    else if (!absent.isEmpty() && !hosts.disabled) emit message("Plugins that could not be started: " + absent.join("; "));
     return true;
 }
 
@@ -195,11 +319,16 @@ void Studio::resetHistory() {
 }
 
 void Studio::commit(bool structural) {
-    history.resize(undoIdx + 1);
-    history.push_back(serialize());
-    if (history.size() > 200) history.erase(history.begin());
-    undoIdx = (int)history.size() - 1;
+    QByteArray now = serialize();
+    if (undoIdx < 0 || now != history[undoIdx]) {  // an edit that changed nothing is not an undo step
+        history.resize(undoIdx + 1);
+        history.push_back(std::move(now));
+        if (history.size() > 200) history.erase(history.begin());
+        undoIdx = (int)history.size() - 1;
+    }
     dirty = true;
+    { auto lk = lock(); eng.updateRouting(); }
+    updateShapes();
     if (structural) emit structureChanged();
     emit contentChanged();
 }
@@ -223,6 +352,7 @@ void Studio::redo() {
 // ---------------------------------------------------------------------------------------
 void Studio::newProject(bool demo) {
     eng.stop();
+    hosts.disabled = false;
     eng.seek(0);
     std::vector<std::unique_ptr<Track>> old;
     {
@@ -230,7 +360,10 @@ void Studio::newProject(bool demo) {
         old.swap(eng.proj.tracks);
         eng.proj.tempo = 120; eng.proj.loopOn = false; eng.proj.loopStart = 0; eng.proj.loopEnd = 16;
         eng.proj.metronome = false; eng.proj.masterVol = 0.8f;
+        eng.proj.sigs = {TimeSig()}; eng.proj.countIn = 1; eng.proj.cycleTakes = 0; eng.proj.punch = false; eng.proj.markers.clear();
         if (demo) buildDemoSong(eng);
+        for (auto& t : eng.proj.tracks) if (!t->id) t->id = eng.proj.newId();
+        eng.updateRouting();
         eng.selTrack.store(0);
     }
     selClipTrack = selClip = -1;
@@ -255,12 +388,15 @@ bool Studio::load(const QString& path, QString* err) {
 }
 
 bool Studio::save(const QString& path, QString* err) {
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) { if (err) *err = f.errorString(); return false; }
+    QSaveFile f(path);  // replaces the old file only once the new one is completely written
+    f.setDirectWriteFallback(true);
+    if (!f.open(QIODevice::WriteOnly)) { if (err) *err = f.errorString(); return false; }
     QByteArray data = QJsonDocument::fromJson(serialize()).toJson(QJsonDocument::Indented);
-    if (f.write(data) != data.size()) { if (err) *err = f.errorString(); return false; }
+    f.write(data);
+    if (!f.commit()) { if (err) *err = f.errorString(); return false; }
     filePath = path;
     dirty = false;
+    endAutosave();
     return true;
 }
 
@@ -279,6 +415,7 @@ int Studio::addTrack(Track::Type type, const QString& patch, const QString& name
     {
         auto lk = lock();
         t->color = (int)eng.proj.tracks.size();
+        t->id = eng.proj.newId();
         eng.proj.tracks.push_back(std::move(t));
         idx = (int)eng.proj.tracks.size() - 1;
         eng.selTrack.store(idx);
@@ -292,6 +429,13 @@ void Studio::deleteTrack(int i) {
     {
         auto lk = lock();
         dead = std::move(eng.proj.tracks[i]);
+        int gone = dead->id;
+        for (auto& t : eng.proj.tracks) if (t) {  // nothing may refer to the deleted track any more
+            if (t->out == gone) t->out = 0;
+            for (size_t k = 0; k < t->sends.size();) if (t->sends[k].bus == gone) t->sends.erase(t->sends.begin() + (long)k); else k++;
+            for (auto& f : t->fx) if (f->key == gone) f->key = 0;
+            t->dropLanes([&](const std::string& s) { return s == "send:" + std::to_string(gone); });
+        }
         eng.proj.tracks.erase(eng.proj.tracks.begin() + i);
         int n = (int)eng.proj.tracks.size();
         int sel = eng.selTrack.load();
@@ -317,8 +461,328 @@ void Studio::setPatch(int trackIdx, const QString& patch) {
         t->patch = pd->name;
         if (rename) t->name = pd->name;
         t->active.clear();
+        int id = 0;
+        for (auto& f : t->fx) f->id = ++id;
+        // automation of the old sound's effects and of parameters the new one does not have goes away
+        t->dropLanes([&](const std::string& s) { AutoLane l; l.target = s; return !s.compare(0, 2, "fx") || (!s.compare(0, 5, "inst:") && !t->autoParam(l)); });
     }
     commit(true);
+}
+
+// ---------------------------------------------------------------------------------------
+// Mixer and automation
+// ---------------------------------------------------------------------------------------
+bool Studio::useInstrument(int track, const PluginInfo& p, QString* err) {
+    Track* t = this->track(track);
+    if (!t || t->type != Track::Midi) { if (err) *err = "Select an instrument track first."; return false; }
+    std::string why; hosts.rate = eng.sr;
+    auto inst = hosts.instrument(Hosts::json(p), &why);
+    if (!hostedPart(inst.get())->host) { if (err) *err = QString::fromStdString(why); return false; }
+    inst->prepare(eng.sr);
+    bool rename = t->name == t->patch || t->name.empty();
+    {
+        auto lk = lock();
+        t->inst.swap(inst);
+        t->patch = p.name;
+        if (rename) t->name = p.name;
+        t->active.clear();
+        t->dropLanes([&](const std::string& s) { AutoLane l; l.target = s; return !s.compare(0, 5, "inst:") && !t->autoParam(l); });
+    }
+    commit(true);
+    return true;
+}
+
+bool Studio::addOutsideEffect(int track, const PluginInfo& p, QString* err) {
+    Track* t = this->track(track);
+    if (!t) return false;
+    std::string why; hosts.rate = eng.sr;
+    auto fx = hosts.effect(Hosts::json(p), &why);
+    if (!hostedPart(fx.get())->host) { if (err) *err = QString::fromStdString(why); return false; }
+    fx->prepare(eng.sr);
+    { auto lk = lock(); t->addEffect(std::move(fx)); }
+    commit(true);
+    return true;
+}
+
+void Studio::idleHosts() {
+    qint64 now = QDateTime::currentMSecsSinceEpoch();
+    bool moved = false;
+    std::vector<std::pair<int, float>> edits;
+    auto visit = [&](Plugin* p) {
+        HostedPart* h = p ? hostedPart(p) : nullptr;
+        if (!h || !h->host) return;
+        h->host->idle();
+        if (h->host->latencyChanged.exchange(false)) { auto lk = lock(); eng.updateRouting(); }
+        if (!h->host->edited.load()) return;
+        moved = true;
+        if (!h->host->takeEdits(edits)) return;
+        auto lk = lock();
+        for (auto& e : edits) if (e.first < (int)p->params.size()) p->params[(size_t)e.first].v = h->host->sent[(size_t)e.first] = e.second;
+    };
+    for (auto& t : eng.proj.tracks) { visit(t->inst.get()); for (auto& f : t->fx) visit(f.get()); }
+    if (moved) { hostEdits = true; hostEditAt = now; emit controlsChanged(); }
+    if (hostEdits && now - hostEditAt > 600) {  // one undo step once the movement has ended
+        hostEdits = false;
+        if (undoIdx < 0 || serialize() != history[(size_t)undoIdx]) commit();
+    }
+}
+
+void Studio::sortMarkers() {
+    auto lk = lock();
+    std::stable_sort(eng.proj.markers.begin(), eng.proj.markers.end(), [](const Marker& a, const Marker& b) { return a.beat < b.beat; });
+}
+
+void Studio::addMarker(double beat, const QString& name) {
+    std::string n = name.trimmed().left(200).toStdString();
+    auto taken = [&](const std::string& s) { for (auto& m : eng.proj.markers) if (m.name == s) return true; return false; };
+    for (int i = 1; n.empty(); i++) if (!taken("Marker " + std::to_string(i))) n = "Marker " + std::to_string(i);
+    { auto lk = lock(); eng.proj.markers.push_back({std::max(0.0, beat), n}); }
+    sortMarkers();
+    commit();
+}
+
+void Studio::toMarker(int direction) {
+    double now = eng.posBeats(), to = direction < 0 ? 0 : -1;
+    // going back while playing: leave a moment to press again for the one before
+    double edge = eng.playing.load() && direction < 0 ? now - 0.5 : now;
+    for (const Marker& m : eng.proj.markers) {
+        if (direction < 0 && m.beat < edge - 1e-6) to = m.beat;
+        if (direction > 0 && m.beat > now + 1e-6) { to = m.beat; break; }
+    }
+    if (to >= 0) eng.seek(to);
+}
+
+float Studio::regionPeak(const Clip& c) const {
+    if (!c.audio) return 0;
+    const AudioData& a = c.sound();
+    double spb = 60.0 / eng.proj.tempo;
+    size_t from = (size_t)std::max(0.0, c.audioOffset * eng.sr), to = (size_t)std::max(0.0, (c.audioOffset + c.len * spb) * eng.sr);
+    float most = 0;
+    for (size_t i = from; i < std::min(to, a.frames()); i++) most = std::max({most, std::fabs(a.L[i]), std::fabs(a.R[i])});
+    return most;
+}
+
+bool Studio::crossfade() {
+    Track* t = track(selClipTrack);
+    if (!t || !curClip()) return false;
+    int made;
+    { auto lk = lock(); made = t->crossfade((size_t)selClip, 60.0 / eng.proj.tempo, eng.sr); }
+    if (made) commit();
+    return made > 0;
+}
+
+int Studio::addBus(const QString& kind) {
+    auto t = std::make_unique<Track>();
+    t->type = Track::Bus;
+    t->name = kind == "reverb" ? "Reverb" : (kind == "delay" ? "Delay" : (kind == "chorus" ? "Chorus" : "Group"));
+    t->vol = 0.8165f;  // 0 dB
+    if (auto f = kind.isEmpty() ? nullptr : makeEffect(kind.toStdString())) {
+        f->set("mix", kind == "delay" ? 0.8f : 1); f->set("only", 1);  // tracks keep their own dry sound
+        f->prepare(eng.sr);
+        t->addEffect(std::move(f));
+    }
+    int i;
+    {
+        auto lk = lock();
+        t->id = eng.proj.newId(); t->color = (int)eng.proj.tracks.size();
+        eng.proj.tracks.push_back(std::move(t));
+        i = (int)eng.proj.tracks.size() - 1;
+    }
+    commit(true);
+    return i;
+}
+
+void Studio::setSend(int track, int bus, float level) {
+    Track* t = this->track(track);
+    if (!t || t->type == Track::Bus) return;
+    auto lk = lock();
+    for (Send& s : t->sends) if (s.bus == bus) { s.level = level; return; }
+    t->sends.push_back({bus, level});
+}
+
+void Studio::showAutomation(int track, const std::string& target) {
+    Track* t = this->track(track);
+    if (!t) return;
+    {
+        auto lk = lock();
+        t->showLane = -1;
+        if (!target.empty()) {
+            if (!t->lane(target)) { AutoLane l; l.target = target; t->lanes.push_back(l); }
+            for (size_t i = 0; i < t->lanes.size(); i++) if (t->lanes[i].target == target) t->showLane = (int)i;
+        }
+        // lanes that were only looked at are not kept
+        std::string shown = t->showLane >= 0 ? target : "";
+        for (size_t i = 0; i < t->lanes.size();) if (t->lanes[i].pts.empty() && t->lanes[i].target != shown) t->lanes.erase(t->lanes.begin() + (long)i); else i++;
+        for (size_t i = 0; i < t->lanes.size(); i++) if (!shown.empty() && t->lanes[i].target == shown) t->showLane = (int)i;
+    }
+    emit lanesChanged();
+}
+
+void Studio::removeAutomation(int track, const std::string& target) {
+    Track* t = this->track(track);
+    if (!t) return;
+    { auto lk = lock(); t->dropLanes([&](const std::string& s) { return s == target; }); }
+    commit();
+    emit lanesChanged();
+}
+
+QString Studio::targetName(Track& t, const std::string& target) {
+    if (target == "vol") return "Volume";
+    if (target == "pan") return "Pan";
+    if (!target.compare(0, 5, "send:")) return "Send";
+    AutoLane l; l.target = target;
+    Param* p = t.autoParam(l);
+    if (!p) return "Unknown";
+    QString n = QString::fromStdString(p->name);
+    if (Effect* f = !target.compare(0, 2, "fx") ? t.effect(atoi(target.c_str() + 2)) : nullptr) n = QString::fromStdString(f->name) + ": " + n;
+    return n;
+}
+
+float Studio::targetValue(Track& t, AutoLane& l) const {
+    if (l.target == "vol") return t.vol;
+    if (l.target == "pan") return (t.pan + 1) / 2;
+    if (!l.target.compare(0, 5, "send:")) { for (const Send& s : t.sends) if (s.bus == atoi(l.target.c_str() + 5)) return s.level; return 0; }
+    Param* p = t.autoParam(l);
+    return p ? p->toNorm(p->v) : 0;
+}
+
+// Drops points that lie (almost) on the line between their neighbours.
+void Studio::simplify(std::vector<AutoPoint>& p, float tol) {
+    if (p.size() < 3) return;
+    std::vector<bool> keep(p.size(), false);
+    keep.front() = keep.back() = true;
+    std::vector<std::pair<size_t, size_t>> todo{{0, p.size() - 1}};
+    while (!todo.empty()) {
+        auto [a, b] = todo.back(); todo.pop_back();
+        size_t far = a; float worst = tol;
+        for (size_t i = a + 1; i < b; i++) {
+            double span = p[b].beat - p[a].beat;
+            float on = span > 1e-9 ? p[a].v + (p[b].v - p[a].v) * (float)((p[i].beat - p[a].beat) / span) : p[b].v;
+            if (std::fabs(p[i].v - on) > worst) { worst = std::fabs(p[i].v - on); far = i; }
+        }
+        if (far != a) { keep[far] = true; todo.push_back({a, far}); todo.push_back({far, b}); }
+    }
+    size_t n = 0;
+    for (size_t i = 0; i < p.size(); i++) if (keep[i]) p[n++] = p[i];
+    p.resize(n);
+}
+
+void Studio::writeAutomation() {
+    bool on = autoWrite && eng.playing.load() && !eng.countInBeat();
+    if (!on) {
+        if (!writing) return;
+        writing = false;
+        bool any = !writtenAt.empty();
+        { auto lk = lock(); for (auto& w : writtenAt) if (Track* t = eng.proj.byId(w.first.first)) if (AutoLane* l = t->lane(w.first.second)) simplify(l->pts, 0.008f); }
+        written.clear(); writtenAt.clear();
+        if (any) { commit(); emit lanesChanged(); }
+        return;
+    }
+    double beat = eng.posBeats();
+    bool first = !writing, touched = false;
+    writing = true;
+    auto lk = lock();
+    for (auto& tp : eng.proj.tracks) {
+        Track& t = *tp;
+        auto look = [&](const std::string& target, float v) {
+            auto key = std::make_pair(t.id, target);
+            float& last = written[key];
+            if (first) { last = v; return; }
+            if (std::fabs(v - last) < 1e-6f) return;
+            AutoLane* l = t.lane(target);
+            if (!l) { t.lanes.emplace_back(); l = &t.lanes.back(); l->target = target; if (t.showLane < 0) t.showLane = (int)t.lanes.size() - 1; }
+            l->on = true;
+            auto w = writtenAt.find(key);
+            double from = w == writtenAt.end() ? beat : w->second;
+            bool gap = w == writtenAt.end() || beat < from || beat - from > 0.5;  // a new movement begins: hold the old value until here
+            if (gap) { float hold = l->pts.empty() ? last : l->at(beat); from = beat; l->pts.push_back({std::max(0.0, beat - 0.02), hold}); }
+            l->pts.erase(std::remove_if(l->pts.begin(), l->pts.end(), [&](const AutoPoint& p) { return p.beat > from && p.beat <= beat; }), l->pts.end());
+            l->pts.push_back({beat, v});
+            std::stable_sort(l->pts.begin(), l->pts.end(), [](const AutoPoint& a, const AutoPoint& b) { return a.beat < b.beat; });
+            writtenAt[key] = beat;
+            last = v; touched = true;
+        };
+        look("vol", t.vol); look("pan", (t.pan + 1) / 2);
+        for (const Send& s : t.sends) look("send:" + std::to_string(s.bus), s.level);
+        if (t.inst) for (const Param& p : t.inst->params) look("inst:" + p.id, p.toNorm(p.v));
+        for (auto& f : t.fx) for (const Param& p : f->params) look("fx" + std::to_string(f->id) + ":" + p.id, p.toNorm(p.v));
+    }
+    lk.unlock();
+    if (touched) emit lanesChanged();
+}
+
+bool Studio::parseTimeSig(const QString& text, QSize& out) {
+    QStringList p = text.split('/');
+    int n = p.value(0).trimmed().toInt(), d = p.value(1).trimmed().toInt();
+    if (p.size() != 2 || n < 1 || n > 32 || !(d == 1 || d == 2 || d == 4 || d == 8 || d == 16 || d == 32)) return false;
+    out = QSize(n, d);
+    return true;
+}
+
+void Studio::setTimeSig(int bar, int num, int den) {
+    { auto lk = lock(); eng.proj.setSig(bar, num, den); }
+    commit();
+    emit transportChanged();
+}
+
+bool Studio::importMidi(const QString& path, QString* err) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) { if (err) *err = f.errorString(); return false; }
+    if (f.size() > 64 * 1024 * 1024) { if (err) *err = "The file is too large to be a MIDI file."; return false; }
+    MidiSong song;
+    if (!readMidi(f.readAll(), song, err)) return false;
+    bool empty = eng.songEnd() <= 0;  // a new project takes over tempo and time signatures
+    std::vector<std::unique_ptr<Track>> old;
+    {
+        auto lk = lock();
+        if (empty) {
+            eng.proj.sigs = song.sigs;
+            if (eng.proj.markers.empty()) eng.proj.markers = song.markers;
+            for (auto it = eng.proj.tracks.begin(); it != eng.proj.tracks.end();)
+                if ((*it)->type == Track::Midi) { old.push_back(std::move(*it)); it = eng.proj.tracks.erase(it); } else ++it;
+        }
+    }
+    if (empty) eng.setTempo(song.tempo);
+    int first = trackCount();
+    for (MidiPart& p : song.parts) {
+        QString patch = p.channel == 9 ? "Studio Kit" : patchForProgram(p.program);
+        int i = addTrack(Track::Midi, patch, p.name.empty() ? patch : QString::fromStdString(p.name));
+        const Project& pr = eng.proj;
+        double end = 0;
+        for (const Note& n : p.notes) end = std::max(end, n.start + n.len);
+        Clip c;
+        c.name = eng.proj.tracks[i]->name;
+        c.start = pr.barFloor(p.notes.front().start);
+        c.len = c.contentLen = std::max(pr.sigAt(c.start).beats(), pr.barCeil(end) - c.start);
+        for (Note& n : p.notes) n.start -= c.start;
+        c.notes = std::move(p.notes);
+        auto lk = lock();
+        Track& t = *eng.proj.tracks[i];
+        if (p.vol >= 0) t.vol = p.vol;
+        t.pan = p.pan;
+        t.clips.push_back(std::move(c));
+    }
+    eng.selTrack.store(first < trackCount() ? first : 0);
+    selClipTrack = selTrack(); selClip = 0;
+    commit(true);
+    emit selectionChanged(); emit transportChanged();
+    QString note = QString("Imported %1 track%2 from %3").arg(song.parts.size()).arg(song.parts.size() == 1 ? "" : "s", QFileInfo(path).fileName());
+    if (!empty && std::fabs(song.tempo - eng.proj.tempo) > 0.5) note += QString(". The file's own tempo is %1 BPM; the project keeps %2.").arg(std::lround(song.tempo)).arg(std::lround(eng.proj.tempo));
+    else if (song.tempoChanges) note += ". The file changes tempo along the way; the first tempo is used throughout.";
+    emit message(note);
+    return true;
+}
+
+bool Studio::exportMidi(const QString& path, QString* err) {
+    bool any = false;
+    for (auto& t : eng.proj.tracks) if (t->type == Track::Midi) for (const Clip& c : t->clips) any |= !c.notes.empty();
+    if (!any) { if (err) *err = "There are no notes to export. Only instrument tracks can be saved as MIDI."; return false; }
+    QSaveFile f(path);
+    f.setDirectWriteFallback(true);
+    if (!f.open(QIODevice::WriteOnly)) { if (err) *err = f.errorString(); return false; }
+    f.write(writeMidi(eng.proj));
+    if (!f.commit()) { if (err) *err = f.errorString(); return false; }
+    return true;
 }
 
 bool Studio::importAudio(const QString& path, int trackIdx, double beat, QString* err) {
@@ -370,9 +834,10 @@ QString Studio::recordingsDir() {
 
 void Studio::stop() {
     if (eng.recording.load()) {
-        if (eng.finishRecording(recordingsDir().toStdString())) {
-            Track* t = curTrack();
-            if (t) { selClipTrack = selTrack(); selClip = (int)t->clips.size() - 1; }
+        int made = eng.finishRecording(recordingsDir().toStdString());
+        if (made < 0 && eng.proj.punch) emit message("Nothing was recorded inside the punch range, so nothing was replaced.");
+        if (made >= 0) {
+            selClipTrack = selTrack(); selClip = made;
             commit(false);
             emit selectionChanged();
         }
@@ -420,6 +885,7 @@ void Studio::toggleRecord() {
     if (eng.recording.load()) { stop(); return; }
     Track* t = curTrack();
     if (!t) { emit message("Select a track to record onto."); return; }
+    if (t->type == Track::Bus) { emit message("A shared effect cannot be recorded. Select an instrument or audio track."); emit transportChanged(); return; }
     if (!eng.startRecording())
         emit message(t->type == Track::Audio ? "No audio input device is available for recording." : "Cannot record on this track.");
     emit transportChanged();
@@ -662,7 +1128,12 @@ void Studio::runKnob(MidiSlot& s, float t) {
     float x = s.lo + (s.hi - s.lo) * t;
     const QString& a = s.action;
     if (a == "masterVol") { eng.proj.masterVol = x; emit transportChanged(); return; }
-    if (a == "tempo") { eng.setTempo(std::round(60 + x * 120)); emit transportChanged(); emit contentChanged(); return; }
+    if (a == "tempo") {
+        eng.setTempo(std::round(60 + x * 120));
+        if (!settle) { settle = new QTimer(this); settle->setSingleShot(true); connect(settle, &QTimer::timeout, this, [this] { updateShapes(); }); }
+        settle->start(300);  // regions that follow the tempo are stretched again once the knob rests
+        emit transportChanged(); emit contentChanged(); return;
+    }
     if (a == "trackVol" || a == "trackPan") {
         Track* tr = track(resolveTrack(s.track));
         if (!tr) return;

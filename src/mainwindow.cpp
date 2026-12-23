@@ -1,5 +1,11 @@
 #include "ui.h"
 #include <QAbstractSpinBox>
+#include <QActionGroup>
+#include <QCheckBox>
+#include <QDir>
+#include <QInputDialog>
+#include <QListWidget>
+#include <QPushButton>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -67,6 +73,8 @@ MainWindow::MainWindow(Studio* s) : st(s) {
     tabs->addTab(plugins, "Controls");
     tabs->addTab(editor, "Editor");
     tabs->addTab(loopBrowser, "Loops");
+    mixer = new MixerPanel(st);
+    tabs->addTab(mixer, "Mixer");
     split->addWidget(tabs);
     split->setStretchFactor(0, 3); split->setStretchFactor(1, 2);
     split->setSizes({440, 330});
@@ -124,16 +132,24 @@ QWidget* MainWindow::buildTransport() {
     connect(recBtn, &QToolButton::clicked, this, [this] { st->toggleRecord(); });
     connect(loopBtn, &QToolButton::clicked, this, [this](bool on) { { auto lk = st->lock(); st->eng.proj.loopOn = on; } arrange->viewport()->update(); });
     connect(metroBtn, &QToolButton::clicked, this, [this](bool on) { st->eng.proj.metronome = on; });
-    h->addWidget(rew); h->addWidget(playBtn); h->addWidget(recBtn); h->addWidget(loopBtn);
+    writeBtn = new QToolButton; writeBtn->setText("W"); writeBtn->setCheckable(true); writeBtn->setFixedSize(38, 36); writeBtn->setFocusPolicy(Qt::NoFocus);
+    writeBtn->setToolTip("Write automation: while the song plays, every knob or fader you move is remembered");
+    connect(writeBtn, &QToolButton::toggled, this, [this](bool on) { st->autoWrite = on; if (on) statusBar()->showMessage("Press play and move any knob or fader: the movement is written as automation.", 8000); });
+    h->addWidget(rew); h->addWidget(playBtn); h->addWidget(recBtn); h->addWidget(loopBtn); h->addWidget(writeBtn);
     h->addSpacing(10);
     posLbl = new QLabel("001 . 1 . 00   0:00.0"); posLbl->setObjectName("lcd"); posLbl->setMinimumWidth(230); posLbl->setAlignment(Qt::AlignCenter);
     h->addWidget(posLbl);
-    tempoBox = new QDoubleSpinBox; tempoBox->setRange(30, 300); tempoBox->setDecimals(0); tempoBox->setSuffix(" BPM"); tempoBox->setFixedHeight(34);
-    tempoBox->setToolTip("Tempo"); tempoBox->setKeyboardTracking(false);
+    tempoBox = new QDoubleSpinBox; tempoBox->setRange(30, 300); tempoBox->setDecimals(0); tempoBox->setSuffix(" BPM"); tempoBox->setFixedHeight(34); tempoBox->setButtonSymbols(QAbstractSpinBox::NoButtons); tempoBox->setAlignment(Qt::AlignCenter);
+    tempoBox->setToolTip("Tempo: type a number or turn the mouse wheel"); tempoBox->setKeyboardTracking(false);
     connect(tempoBox, &QDoubleSpinBox::valueChanged, this, [this](double bpm) { st->eng.setTempo(bpm); st->commit(); tempoBox->clearFocus(); });
     h->addWidget(tempoBox);
-    auto* sig = new QLabel("4/4"); sig->setObjectName("dim");
-    h->addWidget(sig); h->addWidget(metroBtn);
+    sigBtn = new QToolButton; sigBtn->setText("4/4"); sigBtn->setFixedHeight(34); sigBtn->setFocusPolicy(Qt::NoFocus);
+    sigBtn->setToolTip("Time signature. Right-click the ruler to change it in the middle of the song.");
+    connect(sigBtn, &QToolButton::clicked, this, [this] { showTimeSigMenu(sigBtn); });
+    countBtn = new QToolButton; countBtn->setText("1 2 3 4"); countBtn->setCheckable(true); countBtn->setFixedHeight(34); countBtn->setFocusPolicy(Qt::NoFocus);
+    countBtn->setToolTip("Count in before recording (more under Transport)");
+    connect(countBtn, &QToolButton::clicked, this, [this](bool on) { { auto lk = st->lock(); st->eng.proj.countIn = on ? 1 : 0; } syncTransport(); });
+    h->addWidget(sigBtn); h->addWidget(metroBtn); h->addWidget(countBtn);
     h->addStretch(1);
     auto* ml = new QLabel("Master"); ml->setObjectName("dim");
     masterSlider = new QSlider(Qt::Horizontal); masterSlider->setRange(0, 100); masterSlider->setFixedWidth(110); masterSlider->setFocusPolicy(Qt::NoFocus);
@@ -150,15 +166,29 @@ void MainWindow::buildMenus() {
     f->addAction("New from Demo Song", this, [this] { if (maybeSave()) st->newProject(true); });
     f->addAction("Open…", QKeySequence::Open, this, [this] {
         if (!maybeSave()) return;
-        QString p = QFileDialog::getOpenFileName(this, "Open Project", QStandardPaths::writableLocation(QStandardPaths::MusicLocation), "Tonewright projects (*.twproj)");
-        if (!p.isEmpty()) openPath(p);
+        QString p = QFileDialog::getOpenFileName(this, "Open Project", QStandardPaths::writableLocation(QStandardPaths::MusicLocation), "Projects and MIDI files (*.twproj *.mid *.midi);;Tonewright projects (*.twproj)");
+        if (!p.isEmpty()) { st->hosts.disabled = false; openPath(p); }
     });
     f->addSeparator();
     f->addAction("Save", QKeySequence::Save, this, [this] { saveProject(false); });
     f->addAction("Save As…", QKeySequence::SaveAs, this, [this] { saveProject(true); });
     f->addSeparator();
     f->addAction("Import Audio File…", QKeySequence("Ctrl+I"), this, &MainWindow::importAudio);
+    f->addAction("Import MIDI File…", QKeySequence("Ctrl+Shift+I"), this, [this] {
+        QString p = QFileDialog::getOpenFileName(this, "Import MIDI File", QStandardPaths::writableLocation(QStandardPaths::MusicLocation), "MIDI files (*.mid *.midi *.rmi *.kar)");
+        if (!p.isEmpty()) importMidiFile(p);
+    });
+    f->addSeparator();
     f->addAction("Export Song to Audio File…", QKeySequence("Ctrl+E"), this, &MainWindow::exportMix);
+    f->addAction("Export Each Track as Its Own File…", QKeySequence("Ctrl+Shift+E"), this, &MainWindow::exportTracks);
+    f->addAction("Export MIDI File…", this, [this] {
+        QString base = st->filePath.isEmpty() ? "Untitled" : QFileInfo(st->filePath).completeBaseName(), err;
+        QString p = QFileDialog::getSaveFileName(this, "Export MIDI File", QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/" + base + ".mid", "MIDI files (*.mid)");
+        if (p.isEmpty()) return;
+        if (QFileInfo(p).suffix().isEmpty()) p += ".mid";
+        if (st->exportMidi(p, &err)) statusBar()->showMessage("Exported " + p, 8000);
+        else QMessageBox::warning(this, "Export MIDI File", err);
+    });
     f->addSeparator();
     f->addAction("Quit", QKeySequence::Quit, this, &QWidget::close);
 
@@ -171,6 +201,8 @@ void MainWindow::buildMenus() {
     delAct->setShortcuts({QKeySequence(Qt::Key_Delete), QKeySequence(Qt::Key_Backspace)});
     e->addAction("Duplicate Region", QKeySequence("Ctrl+D"), this, [this] { arrange->duplicateSelected(); });
     e->addAction("Split Region at Playhead", QKeySequence("Ctrl+T"), this, [this] { arrange->splitSelected(); });
+    e->addAction("Region Gain and Fades…", QKeySequence("Ctrl+G"), this, [this] { arrange->gainDialog(); });
+    e->addAction("Crossfade Region with Neighbours", QKeySequence("Ctrl+Shift+F"), this, [this] { arrange->crossfadeSelected(); });
     e->addAction("Select All Notes", QKeySequence::SelectAll, this, [this] { tabs->setCurrentWidget(editor); editor->roll->setFocus(); editor->roll->selectAll(); });
     e->addAction("Quantize Notes", QKeySequence("Q"), this, [this] { editor->roll->quantize(); });
 
@@ -178,6 +210,7 @@ void MainWindow::buildMenus() {
     t->addAction("New Software Instrument Track", QKeySequence("Ctrl+Alt+S"), this, [this] { addTrackKind(0); });
     t->addAction("New Drum Kit Track", QKeySequence("Ctrl+Alt+D"), this, [this] { addTrackKind(1); });
     t->addAction("New Audio Track", QKeySequence("Ctrl+Alt+A"), this, [this] { addTrackKind(2); });
+    t->addAction("New Shared Effect", QKeySequence("Ctrl+Alt+E"), this, [this] { addTrackKind(3); });
     t->addSeparator();
     t->addAction("Delete Selected Track", QKeySequence("Ctrl+Backspace"), this, [this] { st->deleteTrack(st->selTrack()); });
 
@@ -187,11 +220,35 @@ void MainWindow::buildMenus() {
     tr->addAction("Go to Start", QKeySequence(Qt::Key_Return), this, [this] { st->eng.seek(0); });
     tr->addAction("Cycle On/Off", QKeySequence("C"), this, [this] { { auto lk = st->lock(); st->eng.proj.loopOn = !st->eng.proj.loopOn; } syncTransport(); arrange->viewport()->update(); });
     tr->addAction("Metronome On/Off", QKeySequence("M"), this, [this] { st->eng.proj.metronome = !st->eng.proj.metronome; syncTransport(); });
+    tr->addSeparator();
+    auto choices = [&](const QString& title, const QStringList& names, QList<QAction*>& acts, auto set) {
+        QMenu* m = tr->addMenu(title);
+        auto* g = new QActionGroup(m);
+        for (int i = 0; i < names.size(); i++) {
+            QAction* a = m->addAction(names[i], this, [this, set, i] { { auto lk = st->lock(); set(st->eng.proj, i); } syncTransport(); });
+            a->setCheckable(true); g->addAction(a); acts << a;
+        }
+    };
+    choices("Count-in Before Recording", {"Off", "1 bar", "2 bars"}, countActs, [](Project& p, int i) { p.countIn = i; });
+    choices("Recording in a Cycle", {"New take each time round (drums: add to the pattern)", "New take each time round, drums too", "Always add to what is there"},
+            takeActs, [](Project& p, int i) { p.cycleTakes = i; });
+
+    punchAct = tr->addAction("Punch: Record Only Inside the Cycle Range", QKeySequence("Ctrl+Shift+P"), this, [this] {
+        { auto lk = st->lock(); st->eng.proj.punch = !st->eng.proj.punch; }
+        st->commit(); syncTransport(); arrange->viewport()->update();
+        if (st->eng.proj.punch) statusBar()->showMessage("Drag in the top strip of the ruler to choose the part to record again. The song starts a little earlier.", 9000);
+    });
+    punchAct->setCheckable(true);
+    tr->addSeparator();
+    tr->addAction("Add Marker at Playhead", QKeySequence("Shift+M"), this, [this] { st->addMarker(st->eng.posBeats(), QString()); });
+    tr->addAction("Go to Next Marker", QKeySequence("."), this, [this] { st->toMarker(1); });
+    tr->addAction("Go to Previous Marker", QKeySequence(","), this, [this] { st->toMarker(-1); });
 
     QMenu* vw = menuBar()->addMenu("&View");
     vw->addAction("Controls", QKeySequence("B"), this, [this] { tabs->setCurrentWidget(plugins); });
     vw->addAction("Editor", QKeySequence("N"), this, [this] { tabs->setCurrentWidget(editor); });
     vw->addAction("Loops", QKeySequence("V"), this, [this] { tabs->setCurrentWidget(loopBrowser); });
+    vw->addAction("Mixer", QKeySequence("Ctrl+Alt+M"), this, [this] { tabs->setCurrentWidget(mixer); });
     vw->addAction("MIDI Controller…", QKeySequence("Ctrl+M"), this, &MainWindow::showController);
     vw->addSeparator();
     typingAct = vw->addAction("Musical Typing (play with the computer keyboard)");
@@ -208,12 +265,13 @@ void MainWindow::buildMenus() {
             "Drag audio files in from your file manager.<br><br>"
             "<b>Edit notes</b>: double-click a region. Click to add, drag to move, right-click to delete, Shift-drag to select, arrow keys to nudge.<br><br>"
             "<b>Loops</b>: the Loops tab has ready-made editable patterns.<br><br>"
-            "<b>Share</b>: File → Export Song to Audio File writes WAV, FLAC or OGG.");
+            "<b>Share</b>: File → Export Song to Audio File writes WAV, FLAC or OGG. You can also export each track as its own file, or a MIDI file.<br><br>"
+            "<b>Safe</b>: unsaved work is kept every few seconds. After a crash the app offers to bring it back.");
     });
     hp->addAction("About", this, [this] {
         QMessageBox::about(this, "About Tonewright Studio",
-            "<b>Tonewright Studio 0.1</b><br>A music studio for Linux: software instruments, effects, MIDI and audio recording.<br><br>"
-            "All instruments and effects are synthesized in real time; no samples are bundled.");
+            "<b>Tonewright Studio " TONEWRIGHT_VERSION "</b><br>A music studio for Linux: software instruments, effects, MIDI and audio recording.<br><br>"
+            "The built-in instruments make their sound in real time; no samples are bundled. Plugins in the CLAP, VST3 and LV2 formats can be added.");
     });
 }
 
@@ -228,6 +286,10 @@ void MainWindow::syncTransport() {
     recBtn->setChecked(st->eng.recording.load());
     loopBtn->setChecked(pr.loopOn);
     metroBtn->setChecked(pr.metronome);
+    punchAct->setChecked(pr.punch);
+    countBtn->setChecked(pr.countIn > 0);
+    for (int i = 0; i < countActs.size(); i++) countActs[i]->setChecked(i == pr.countIn);
+    for (int i = 0; i < takeActs.size(); i++) takeActs[i]->setChecked(i == pr.cycleTakes);
     { QSignalBlocker b(tempoBox); tempoBox->setValue(pr.tempo); }
     { QSignalBlocker b(masterSlider); masterSlider->setValue((int)std::lround(pr.masterVol * 100)); }
     undoAct->setEnabled(st->canUndo()); redoAct->setEnabled(st->canRedo());
@@ -237,17 +299,26 @@ void MainWindow::syncTransport() {
 void MainWindow::tick() {
     double b = st->eng.posBeats();
     const Project& pr = st->eng.proj;
-    int bar = (int)(b / pr.beatsPerBar), beat = (int)b % pr.beatsPerBar, tk = (int)((b - std::floor(b)) * 100);
+    int bar = pr.barAt(b);
+    double inBar = std::max(0.0, b - pr.barStart(bar)) * pr.sigAt(b).den / 4;
+    int beat = (int)inBar, tk = (int)((inBar - beat) * 100);
     double sec = b * 60.0 / pr.tempo;
-    posLbl->setText(QString("%1 . %2 . %3   %4:%5")
+    const TimeSig& sig = pr.sigAt(b);
+    QString meter = QString("%1/%2").arg(sig.num).arg(sig.den);
+    if (sigBtn->text() != meter) sigBtn->setText(meter);
+    if (int count = st->eng.countInBeat()) posLbl->setText(QString("Count-in   %1").arg(count));
+    else posLbl->setText(QString("%1 . %2 . %3   %4:%5")
         .arg(bar + 1, 3, 10, QChar('0')).arg(beat + 1).arg(tk, 2, 10, QChar('0'))
         .arg((int)sec / 60).arg(QString::number(std::fmod(sec, 60.0), 'f', 1).rightJustified(4, '0')));
     arrange->setPlayhead(b);
     editor->roll->setPlayhead(b);
+    st->idleHosts();
+    st->writeAutomation();
     headers->updateMeters();
     auto* mm = static_cast<MeterWidget*>(masterMeter);
     float l = st->eng.masterPeakL.exchange(0), r = st->eng.masterPeakR.exchange(0);
     float nl = std::max(l, mm->l * 0.85f), nr = std::max(r, mm->r * 0.85f);
+    mixer->tick(l, r);
     if (nl > 0.0005f || mm->l > 0.0005f || nr > 0.0005f) { mm->l = nl; mm->r = nr; mm->update(); }
     if (playBtn->isChecked() != st->eng.playing.load()) syncTransport();
     if (++statusTick % 30 == 0)  // keyboards can be plugged in at any time
@@ -276,6 +347,14 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
 }
 
 void MainWindow::addTrackKind(int kind) {
+    if (kind == 3) {
+        int i = st->addBus("reverb");
+        st->selClipTrack = st->selClip = -1;
+        st->selectTrack(i);
+        tabs->setCurrentWidget(mixer);
+        statusBar()->showMessage("Turn up a track's send knob in the mixer to feed the shared effect.", 9000);
+        return;
+    }
     if (kind == 2) st->addTrack(Track::Audio, QString());
     else st->addTrack(Track::Midi, kind == 1 ? "Studio Kit" : "Grand Piano");
     st->selClipTrack = st->selClip = -1;
@@ -285,6 +364,13 @@ void MainWindow::addTrackKind(int kind) {
 }
 
 bool MainWindow::openPath(const QString& path) {
+    QString kind = QFileInfo(path).suffix().toLower();
+    if (kind == "mid" || kind == "midi" || kind == "rmi" || kind == "kar") {
+        st->newProject();
+        QString err;
+        if (!st->importMidi(path, &err)) { QMessageBox::warning(this, "Open MIDI File", "Could not open " + path + ":\n" + err); return false; }
+        return true;
+    }
     QString err;
     if (!st->load(path, &err)) { QMessageBox::warning(this, "Open Project", "Could not open " + path + ":\n" + err); return false; }
     return true;
@@ -311,11 +397,105 @@ bool MainWindow::maybeSave() {
                                    QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
     if (r == QMessageBox::Cancel) return false;
     if (r == QMessageBox::Save) return saveProject(false);
+    st->endAutosave();  // discarded on purpose
     return true;
 }
 
+void MainWindow::enableAutosave() {
+    auto* t = new QTimer(this);
+    connect(t, &QTimer::timeout, st, &Studio::autosave);
+    t->start(10000);
+}
+
+void MainWindow::offerRecovery() {
+    QList<Studio::Recovery> found = Studio::recoverable();
+    if (found.isEmpty()) return;
+    QDialog d(this);
+    d.setWindowTitle("Recover Unsaved Work");
+    auto* v = new QVBoxLayout(&d);
+    auto* l = new QLabel("Tonewright Studio did not close properly last time.\nThis unsaved work was kept:");
+    auto* list = new QListWidget;
+    for (const Studio::Recovery& r : found) list->addItem(r.name + "   ·   " + r.when.toString("ddd d MMM, hh:mm"));
+    list->setCurrentRow(0); list->setMinimumSize(420, 120);
+    auto* row = new QHBoxLayout;
+    auto* del = new QPushButton("Delete"); auto* later = new QPushButton("Not Now"); auto* ok = new QPushButton("Recover");
+    ok->setDefault(true);
+    row->addWidget(del); row->addStretch(); row->addWidget(later); row->addWidget(ok);
+    auto* plain = new QCheckBox("Open it without outside plugins (their settings are kept)");
+    plain->setToolTip("Try this if a plugin caused the crash");
+    v->addWidget(l); v->addWidget(list); v->addWidget(plain); v->addLayout(row);
+    auto check = [&] { int i = list->currentRow(); QFile f(i >= 0 && i < found.size() ? found[i].file : QString()); plain->setVisible(f.open(QIODevice::ReadOnly) && f.readAll().contains("\"type\":\"outside\"")); };
+    connect(list, &QListWidget::currentRowChanged, &d, check);
+    check();
+    connect(later, &QPushButton::clicked, &d, &QDialog::reject);
+    connect(ok, &QPushButton::clicked, &d, &QDialog::accept);
+    connect(list, &QListWidget::itemDoubleClicked, &d, &QDialog::accept);
+    connect(del, &QPushButton::clicked, &d, [&] {
+        int i = list->currentRow();
+        if (i < 0 || QMessageBox::question(&d, "Delete", "Delete the unsaved work on “" + found[i].name + "”? This cannot be undone.") != QMessageBox::Yes) return;
+        Studio::discard(found[i]);
+        found.removeAt(i); delete list->takeItem(i);
+        if (found.isEmpty()) d.reject();
+    });
+    if (d.exec() != QDialog::Accepted || list->currentRow() < 0) return;
+    if (!maybeSave()) return;
+    QString err;
+    st->hosts.disabled = !plain->isHidden() && plain->isChecked();
+    if (!st->recover(found[list->currentRow()], &err)) { QMessageBox::warning(this, "Recover", "Could not recover the project:\n" + err); return; }
+    statusBar()->showMessage(st->filePath.isEmpty() ? "Recovered. Save the project to keep it." : "Recovered. Saving will replace " + st->filePath, 12000);
+}
+
+void MainWindow::importMidiFile(const QString& path) {
+    QString err;
+    if (!st->importMidi(path, &err)) QMessageBox::warning(this, "Import MIDI File", "Could not import " + path + ":\n" + err);
+}
+
+void MainWindow::showTimeSigMenu(QWidget* at) {
+    QMenu m(this);
+    const TimeSig now = st->eng.proj.sigAt(0);
+    static const int common[][2] = {{4, 4}, {3, 4}, {2, 4}, {5, 4}, {6, 4}, {7, 4}, {6, 8}, {7, 8}, {9, 8}, {12, 8}};
+    for (auto& c : common) {
+        QAction* a = m.addAction(QString("%1/%2").arg(c[0]).arg(c[1]));
+        a->setCheckable(true); a->setChecked(c[0] == now.num && c[1] == now.den); a->setData(QSize(c[0], c[1]));
+    }
+    m.addSeparator();
+    QAction* other = m.addAction("Other…");
+    QAction* a = m.exec(at->mapToGlobal(QPoint(0, at->height())));
+    if (!a) return;
+    QSize s = a->data().toSize();
+    if (a == other) {
+        bool ok = false;
+        QString t = QInputDialog::getText(this, "Time Signature", "Beats per bar / note value, for example 11/8:", QLineEdit::Normal, sigBtn->text(), &ok);
+        if (!ok) return;
+        if (!Studio::parseTimeSig(t, s)) { QMessageBox::information(this, "Time Signature", "Enter 1 to 32 beats, then 1, 2, 4, 8, 16 or 32. For example 11/8."); return; }
+    }
+    st->setTimeSig(0, s.width(), s.height());
+}
+
+void MainWindow::exportTracks() {
+    if (st->eng.songEnd() <= 0) { QMessageBox::information(this, "Export Tracks", "There is nothing to export yet."); return; }
+    QStringList kinds{"WAV (32-bit, best for other programs)", "FLAC (smaller, no loss)", "Ogg Vorbis (smallest)"};
+    bool ok = false;
+    QString kind = QInputDialog::getItem(this, "Export Each Track as Its Own File", "Every file starts at the beginning of the song, so they line up in any program.\nFormat:", kinds, 0, false, &ok);
+    if (!ok) return;
+    QString dir = QFileDialog::getExistingDirectory(this, "Choose Where to Put the Folder", QStandardPaths::writableLocation(QStandardPaths::MusicLocation));
+    if (dir.isEmpty()) return;
+    QString base = dir + "/" + (st->filePath.isEmpty() ? "Untitled" : QFileInfo(st->filePath).completeBaseName()) + " tracks", folder = base;
+    for (int i = 2; QFileInfo::exists(folder); i++) folder = base + QString(" %1").arg(i);  // never writes over an earlier export
+    if (!QDir().mkpath(folder)) { QMessageBox::warning(this, "Export Tracks", "Could not create the folder " + folder); return; }
+    st->stop();
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    std::string err;
+    std::vector<std::string> files;
+    st->finishShaping();
+    bool done = st->eng.exportStems(folder.toStdString(), kind.startsWith("WAV") ? "wav" : (kind.startsWith("FLAC") ? "flac" : "ogg"), &files, &err);
+    QApplication::restoreOverrideCursor();
+    if (done) statusBar()->showMessage(QString("Exported %1 files to %2").arg(files.size()).arg(folder), 10000);
+    else QMessageBox::warning(this, "Export Tracks", "Export failed:\n" + QString::fromStdString(err));
+}
+
 void MainWindow::closeEvent(QCloseEvent* e) {
-    if (maybeSave()) { st->eng.stop(); e->accept(); } else e->ignore();
+    if (maybeSave()) { st->eng.stop(); st->endAutosave(); e->accept(); } else e->ignore();
 }
 
 void MainWindow::exportMix() {
@@ -328,9 +508,10 @@ void MainWindow::exportMix() {
     st->stop();
     QApplication::setOverrideCursor(Qt::WaitCursor);
     std::string err;
+    st->finishShaping();
     bool ok = st->eng.exportMix(path.toStdString(), &err);
     QApplication::restoreOverrideCursor();
-    if (ok) statusBar()->showMessage("Exported " + path, 8000);
+    if (ok) statusBar()->showMessage(QString("Exported %1   ·   loudness %2 LUFS, true peak %3 dB").arg(path).arg(st->eng.exportLufs, 0, 'f', 1).arg(st->eng.exportPeak, 0, 'f', 1), 15000);
     else QMessageBox::warning(this, "Export", "Export failed:\n" + QString::fromStdString(err));
 }
 

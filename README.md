@@ -34,7 +34,12 @@ packs to install.
 | ✏️ **Editing** | Timeline with move, resize, loop, split and duplicate; piano roll with quantize; undo and redo. |
 | 🥁 **MIDI controllers** | Plug in and play, with velocity, sustain pedal and pitch bend. Assign 16 pads in two banks, eight knobs and a joystick with **Learn**. |
 | 🎶 **Smart pads** | Pads play drum hits on drum kits and chords or notes on everything else, or load a ready-made layout. |
-| 💾 **Export** | WAV, FLAC or Ogg Vorbis, rendered on several CPU cores, also from the command line. |
+| 📈 **Automation** | Draw or record changes over time for volume, pan, sends and every instrument or effect control. |
+| 🎚️ **Mixer** | Shared effects, groups, sidechain compression and an EBU R 128 loudness meter. |
+| ⏱️ **Time and pitch** | Stretch or transpose recordings, let them follow the tempo, and change the time signature anywhere. |
+| 🔌 **Outside plugins** | Use instruments and effects in the CLAP, VST3 and LV2 formats. |
+| 🛟 **Safe work** | Autosave keeps unsaved work, even a take in progress, and offers it back after a crash. |
+| 💾 **Export** | WAV, FLAC or Ogg Vorbis, one file per track, or a MIDI file, also from the command line. |
 
 ## Screenshots
 
@@ -75,11 +80,11 @@ Arch. On an older or different distribution, build from source.
 ### Build from source
 
     # Arch
-    sudo pacman -S --needed base-devel cmake rust qt6-base portaudio libsndfile alsa-lib
+    sudo pacman -S --needed base-devel cmake rust qt6-base portaudio libsndfile alsa-lib libx11 lilv lv2
     # Debian / Ubuntu
-    sudo apt install build-essential cmake qt6-base-dev portaudio19-dev libsndfile1-dev libasound2-dev cargo
+    sudo apt install build-essential cmake qt6-base-dev portaudio19-dev libsndfile1-dev libasound2-dev libx11-dev liblilv-dev lv2-dev cargo
     # Fedora
-    sudo dnf install gcc-c++ cmake qt6-qtbase-devel portaudio-devel libsndfile-devel alsa-lib-devel cargo
+    sudo dnf install gcc-c++ cmake qt6-qtbase-devel portaudio-devel libsndfile-devel alsa-lib-devel libX11-devel lilv-devel lv2-devel cargo
 
     git clone https://github.com/el0dlo/tonewright.git
     cd tonewright

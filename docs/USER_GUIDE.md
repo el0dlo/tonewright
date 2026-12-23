@@ -73,6 +73,14 @@ your Music folder.
 
 **An existing file:** drag it from your file manager onto the timeline, or use **File → Import Audio File…**
 
+### Count-in and takes
+
+The **1 2 3 4** button counts one bar before recording starts; **Transport → Count-in Before Recording** offers two.
+
+With cycle on, every time round becomes a new take of the same region. Recording audio again from the same place also
+adds a take. Click the **Take** label on the region to choose, rename or delete takes. Split the region to use a
+different take for each part. Drums are added to one pattern instead; change this under **Transport → Recording in a Cycle**.
+
 ## Arranging
 
 | To do this | Do that |
@@ -88,6 +96,46 @@ your Music folder.
 | Place without snapping | Hold <kbd>Alt</kbd> while dragging |
 
 Right-click a region or a track header for more options, such as renaming and colours.
+
+### Stretch and pitch
+
+Right-click an audio region and choose **Stretch and Pitch…** to change its length, tempo or pitch, or hold
+<kbd>Ctrl</kbd> while dragging its right edge. The original recording is never changed. Tick the box in the dialog
+to let a region follow the song tempo.
+
+### Time signatures
+
+Click the **4/4** button next to the tempo to choose the time signature of the song. To change it in the middle,
+right-click the ruler at that bar.
+
+## Automation
+
+Automation changes a control while the song plays.
+
+- Click **A** on a track and choose what to change: volume, pan, a send, or any instrument or effect control.
+  You can also right-click a knob and choose **Show Automation**.
+- Click the line to add a point, drag to move it, right-click to remove it.
+- Or press **W** in the toolbar, play, and move any knob or fader: the movement is written down.
+
+A knob with a blue ring is being moved by automation.
+
+## Mixer
+
+The **Mixer** tab has one strip for every track.
+
+- **Shared effects**: add one with **+ Shared Effect**, then turn up the send knob of each track that should use it.
+- **Groups**: add an *Empty Group* and choose it instead of *Master* at the top of a strip to control several tracks with one fader.
+- **Sidechain**: on a compressor, choose another track under **Reacts to**. A bass that reacts to the drums gets quieter on every hit.
+- **Loudness**: the master strip shows loudness in LUFS and the true peak. Many streaming services play music at about -14 LUFS.
+
+## Outside plugins
+
+Tonewright can use CLAP, VST3 and LV2 plugins installed on your computer, for example from your distribution's
+packages. Open **Outside Instruments…** below the sound library, or **Add Effect → Outside Plugin…**.
+**Open Its Window** shows the plugin's own controls. On Wayland desktops this needs XWayland.
+
+If a plugin stops a project from opening, start with `tonewright --without-plugins song.twproj`. The plugin's settings stay
+in the project. Windows plugins do not work.
 
 ## Editing notes
 
@@ -135,6 +183,16 @@ Assignments are saved automatically and apply to every project.
 - **File → Export Song to Audio File…** (<kbd>Ctrl</kbd>+<kbd>E</kbd>) writes WAV, FLAC or Ogg Vorbis. The file
   extension you type decides the format.
 - Without opening a window: `tonewright --render song.twproj song.wav`
+
+**One file per track.** **File → Export Each Track as Its Own File…** makes a new folder of files that all start at the
+beginning of the song, so they line up in any other program.
+
+**MIDI files.** **File → Import MIDI File…** (or drag one into the timeline) adds its tracks; **Export MIDI File…** saves
+the notes, tempo and time signatures.
+
+**After a crash.** Unsaved work is kept every ten seconds, including a recording in progress. The next start offers to recover it.
+
+From the command line: `tonewright --export-tracks song.twproj folder flac` and `tonewright --export-midi song.twproj song.mid`.
 
 ## Keyboard shortcuts
 

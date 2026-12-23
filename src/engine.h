@@ -1,6 +1,8 @@
 // Project model and real-time audio engine.
 #pragma once
+#include "loudness.h"
 #include "plugin.h"
+#include <sndfile.h>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -15,12 +17,13 @@ struct AudioData {
     std::string path;
     std::vector<float> L, R;
     std::vector<float> pmin, pmax;
+    double stretch = 1; float pitch = 0;  // how it was changed, for processed copies
     size_t frames() const { return L.size(); }
     void buildPeaks();
 };
 std::shared_ptr<AudioData> loadAudio(const std::string& path, int sr, std::string* err = nullptr);
-struct sf_private_tag;
 sf_private_tag* openAudioFile(const std::string& path, int sr, std::string* err);  // for writing; format from the extension
+sf_private_tag* openStemFile(const std::string& path, int sr, std::string* err);
 bool useRustMedia();  // Rust export and import (src/media.cpp) are built in and not switched off
 std::shared_ptr<AudioData> convertAudio(const std::vector<float>& raw, size_t frames, int channels, int fileRate, int sr);
 bool writeAudio(const std::string& path, const std::vector<float>& L, const std::vector<float>& R, int sr,
@@ -33,19 +36,65 @@ struct Note {
     bool sel = false;
 };
 
+// One of several recordings of the same passage.
+struct Take {
+    std::string name;
+    std::vector<Note> notes;
+    std::shared_ptr<AudioData> audio;
+    double audioOffset = 0;
+};
+
 struct Clip {
     double start = 0, len = 4;  // beats on the timeline
     double contentLen = 4;      // MIDI: content repeats every contentLen beats when len is longer
     std::string name;
     std::vector<Note> notes;
     std::shared_ptr<AudioData> audio;
-    double audioOffset = 0;  // seconds into the audio file
+    double audioOffset = 0;  // seconds into the sound as it is played, so after stretching
     float gain = 1;
+    // audio regions: length compared with the file (2 = twice as long) and pitch change in semitones
+    double stretch = 1;
+    float pitch = 0;
+    bool followTempo = false;           // stretches along when the song tempo changes
+    std::shared_ptr<AudioData> shaped;  // the audio with both applied; empty while neither is used
+    double fadeIn = 0, fadeOut = 0;     // audio regions: beats
+    bool joinL = false, joinR = false;  // runs on from or into the region next to it (after a split): no gap at the edge
+    // Recordings of the same passage. The one in use lives in the fields above; its own entry only keeps the name.
+    std::vector<Take> takes;
+    int take = 0;
+
     bool isAudio() const { return (bool)audio; }
+    bool isShaped() const { return audio && (std::fabs(stretch - 1) > 1e-6 || std::fabs(pitch) > 1e-4f); }
+    const AudioData& sound() const { return shaped ? *shaped : *audio; }
+    void useTake(int i);
+    void dropTake(int i);
+    void fades(double& in, double& out) const;  // as they are heard: shorter if the region is too short for both
+};
+
+// Automation: how one control moves over time. Values are 0..1 from the control's lowest to highest setting.
+struct AutoPoint { double beat; float v; };
+struct AutoLane {
+    std::string target;  // "vol", "pan", "send:<bus id>", "inst:<parameter>" or "fx<effect id>:<parameter>"
+    std::vector<AutoPoint> pts;  // in time order
+    bool on = true;
+    float at(double beat) const;
+    bool active() const { return on && !pts.empty(); }
+    int hint = 0;  // where the parameter was found last time
+};
+
+struct Send { int bus = 0; float level = 0; };
+
+// Keeps a track in time with others whose effects take longer.
+struct Align {
+    std::vector<float> l, r;
+    int w = 0, delay = 0;
+    void set(int d);
+    void run(float* L, float* R, int n);
 };
 
 struct Track {
-    enum Type { Midi, Audio } type = Midi;
+    enum Type { Midi, Audio, Bus } type = Midi;  // Bus: a shared effect or group that other tracks play into
+    int id = 0;  // never changes; sends, outputs and sidechains refer to tracks by it
     std::string name, patch;
     std::unique_ptr<Instrument> inst;
     std::vector<std::unique_ptr<Effect>> fx;
@@ -53,19 +102,63 @@ struct Track {
     bool mute = false, solo = false;
     int color = 0;
     std::vector<Clip> clips;
+    std::vector<Send> sends;
+    int out = 0;  // id of the bus this track plays into, 0 = straight to the master
+    std::vector<AutoLane> lanes;
+    int showLane = -1;  // automation drawn on the track, -1 = none
+
+    void addEffect(std::unique_ptr<Effect> f);  // also gives it a number of its own
+    template <class F> void dropLanes(F gone) {
+        for (size_t i = 0; i < lanes.size();) if (gone(lanes[i].target)) { lanes.erase(lanes.begin() + (long)i); showLane = -1; } else i++;
+    }
+    AutoLane* lane(const std::string& target);
+    Param* autoParam(AutoLane& l);  // the instrument or effect parameter a lane moves, or nullptr
+    Effect* effect(int id) const;
+    int latency() const;
+    // Editing regions; `spb` is seconds per beat.
+    bool split(size_t i, double at, double spb);           // the right half becomes the last region
+    void clear(double from, double to, double spb);        // cuts everything between two beats out
+    int crossfade(size_t i, double spb, double sr);        // with the regions before and after it; returns how many were made
+    void findJoins(double spb);
+
     // runtime state
+    Align align;
+    float outL[64] = {0}, outR[64] = {0};  // after effects, volume and pan
+    float tapL[64] = {0}, tapR[64] = {0};  // after effects only: what sidechains listen to
+    bool visited = false;
     std::atomic<float> peakL{0}, peakR{0};
+    float showL = 0, showR = 0;  // levels taken from the above for drawing (UI only)
     struct Active { int pitch; double end; };
     std::vector<Active> active;
 };
 
+// Beats are always quarter notes; a bar of 6/8 is three beats long.
+struct TimeSig { int bar = 0, num = 4, den = 4; double beats() const { return num * 4.0 / den; } };  // from this bar on
+
+struct Marker { double beat; std::string name; };
+
 struct Project {
     double tempo = 120;
-    int beatsPerBar = 4;
+    std::vector<TimeSig> sigs{TimeSig()};  // in bar order; the first one starts at bar 0
+    int countIn = 1;    // bars counted before recording starts
+    int cycleTakes = 0; // recording in a cycle: 0 = takes, except drums which are layered; 1 = always takes; 2 = always layered
     float masterVol = 0.8f;
     bool loopOn = false, metronome = false;
+    bool punch = false;  // record only inside the cycle range, replacing what is there
+    std::vector<Marker> markers;  // in time order
     double loopStart = 0, loopEnd = 16;
     std::vector<std::unique_ptr<Track>> tracks;
+
+    int sigIndex(double beat) const;
+    const TimeSig& sigAt(double beat) const { return sigs[sigIndex(beat)]; }
+    double sigStart(int index) const;      // beat where that time signature begins
+    int barAt(double beat) const;
+    double barStart(int bar) const;
+    double barFloor(double beat) const { return barStart(barAt(beat)); }
+    double barCeil(double beat) const { double b = barFloor(beat + 1e-9); return beat - b < 1e-6 ? b : barStart(barAt(beat) + 1); }
+    void setSig(int bar, int num, int den);  // num 0 removes the change at that bar
+    Track* byId(int id) const;
+    int newId() const;
 };
 
 class Engine {
@@ -81,6 +174,7 @@ public:
     std::atomic<float> masterPeakL{0}, masterPeakR{0};
     std::string audioStatus = "No audio device", midiStatus = "MIDI off";
     bool hasInput = false;
+    double ioLatency = 0;  // seconds between playing something and hearing it back through the input
     int inCh = 0;  // input channels of the open stream
 
     bool startAudio();
@@ -93,8 +187,12 @@ public:
     void play();
     void stop();
     bool startRecording();                           // records onto the selected track
-    bool finishRecording(const std::string& recDir); // true if a clip was created
+    int finishRecording(const std::string& recDir);  // index of the new or extended clip on the selected track, or -1
     double recStartBeat() const { return recStart; }
+    int countInBeat() const { return countBeat.load(); }  // 1, 2, 3... while counting in, otherwise 0
+    // Copies audio recorded since frame `from`, so a take can be saved while it is still being recorded.
+    bool copyRecording(size_t from, std::vector<float>& L, std::vector<float>& R);
+    std::vector<Note> copyRecordedNotes();  // notes played so far, start in song beats
     // Plays on a track (-1 = the selected track, which is also what gets recorded).
     void liveNote(int pitch, float vel, bool on, int track = -1);
     // Controller support. onMidi runs on the MIDI thread for every note/CC: type 0 note-on, 1 note-off, 2 CC,
@@ -109,8 +207,15 @@ public:
     double songEnd();                                // beats
     void prepareTrack(Track& t);
     bool exportMix(const std::string& path, std::string* err);
-    bool exportFast(const std::string& path, std::string* err);  // same result, on several CPU cores
+    // Same result on several CPU cores. With `stems`, writes each track to its own file (empty name = skip) instead.
+    bool exportFast(const std::string& path, std::string* err, const std::vector<std::string>* stems = nullptr);
+    // Writes every audible track and shared effect to its own file. All files start at the beginning of the song and
+    // have the same length, so they line up in any other program. ext is wav, flac or ogg.
+    bool exportStems(const std::string& dir, const std::string& ext, std::vector<std::string>* files, std::string* err);
     void renderOffline(std::vector<float>& L, std::vector<float>& R, double tailSec);
+    void updateRouting();  // call with the lock held after tracks, effects or sends changed
+    Loudness loudness;     // of what is playing
+    float exportLufs = Loudness::SILENT, exportPeak = Loudness::SILENT;  // of the last exported song
     void audioCallback(const float* in, float* out, int n);
     // Loop preview: plays clip 0 of the given track in a loop, independent of the transport. nullptr stops it.
     void setAudition(std::unique_ptr<Track> t);
@@ -118,7 +223,31 @@ public:
 
 private:
     struct FastExport;
-    bool stemOnly = false;  // renders its tracks without the master section, for exportFast
+    // What the mixer reads from each instrument or audio track.
+    struct MixIn { const Track* t; const float *l, *r, *kl, *kr; };
+    std::vector<MixIn> mixIn;
+    Align dry;          // keeps direct tracks in time with shared effects that take longer
+    int songDelay = 0;  // samples by which everything comes out late
+    bool wasPlaying = false;
+    std::vector<Track*> order;
+    bool anySolo = false, busSolo = false;
+    int64_t preRoll = 0;  // frames left of the count-in
+    std::atomic<int> countBeat{0};
+    float early[128];     // keys pressed just before recording starts
+    bool takesMode = false, punching = false;
+    std::vector<std::vector<Note>> recPasses;
+    std::vector<size_t> recWraps;
+    std::vector<std::string> stemNames() const;
+    std::function<void(int)> tap;  // called after each block of an offline render
+    void renderTrack(Track& t, const float* in, int n, bool play, bool rec, double b0, double b1, Track* selT);
+    void renderTracks(const float* in, int n, bool play, bool rec, double b0, double b1, Track* selT);
+    void mixDown(const std::vector<MixIn>& in, int n, double b0, double b1);
+    void applyLanes(Track& t, double beat);
+    void faderGain(const Track& t, double beat, float& gl, float& gr) const;
+    void scanSolo();
+    void click(double from, double b0, double b1, const TimeSig& sig);
+    SongPos songPos(double beat, bool play) const;
+    void stemBlock(int n);  // renders the next frames of its tracks without mixing them
     struct LiveEv { int pitch; float vel; bool on; int track; int kind; };  // kind 0 note, 1 sustain pedal, 2 pitch bend
     bool sustainDown = false;
     bool sustained[128] = {false};
@@ -139,7 +268,6 @@ private:
     std::unique_ptr<Track> audTrack;
     int64_t audFrame = 0;
     float clickEnv = 0, clickPh = 0, clickFreq = 1000;
-    double ioLatency = 0;
     void* stream = nullptr;
     bool paInit = false;
     std::thread midiThread;
@@ -149,5 +277,6 @@ private:
     double bps() const { return proj.tempo / 60.0 / sr; }  // beats per sample
     void renderLocked(const float* in, float* out, int n);
     void renderBlock(const float* in, int n);
+    double exportFrames() { return songEnd() / bps() + 3.0 * sr; }
     void releaseAll();
 };

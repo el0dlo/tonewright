@@ -104,6 +104,9 @@ QScrollBar::handle { background: #3a404e; border-radius: 4px; min-width: 24px; m
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page { background: none; border: none; width: 0; height: 0; }
 QSplitter::handle { background: #343946; }
 QStatusBar { background: #1f2229; color: #8b93a5; }
+QCheckBox { background: transparent; spacing: 7px; }
+QCheckBox::indicator { width: 13px; height: 13px; border: 1px solid #5d6474; border-radius: 3px; background: #1b1e25; }
+QCheckBox::indicator:hover { border-color: #8b93a5; } QCheckBox::indicator:checked { background: #f5a524; border-color: #f5a524; }
 QToolTip { background: #272b34; color: #e6e8ee; border: 1px solid #343946; }
 )";
 }
@@ -112,7 +115,7 @@ QToolTip { background: #272b34; color: #e6e8ee; border: 1px solid #343946; }
 // Knob
 // ---------------------------------------------------------------------------------------
 Knob::Knob(Param* p, QWidget* parent) : QWidget(parent), param(p) {
-    label = QString::fromStdString(p->name); val = &p->v; mn = p->min; mx = p->max; def = p->def;
+    label = QString::fromStdString(p->name); setToolTip(label + "\nRight-click for automation"); val = &p->v; mn = p->min; mx = p->max; def = p->def;
     isLog = p->log && p->min > 0; isInt = p->integer; unit = QString::fromStdString(p->unit);
     setFixedSize(70, 84);
     setCursor(Qt::SizeVerCursor);
@@ -126,7 +129,7 @@ Knob::Knob(const QString& l, float* v, float a, float b, float d, QWidget* paren
 }
 
 float Knob::norm() const {
-    float v = std::min(mx, std::max(mn, *val));
+    float v = std::min(mx, std::max(mn, param && !dragging ? param->value() : *val));
     if (isLog) return std::log(v / mn) / std::log(mx / mn);
     return (v - mn) / (mx - mn);
 }
@@ -139,7 +142,8 @@ void Knob::setNorm(float t) {
 }
 
 QString Knob::valueText() const {
-    float v = *val;
+    float v = param && !dragging ? param->value() : *val;
+    if (param && param->show) return QString::fromStdString(param->show(v));
     if (isInt) return QString::number((int)std::lround(v));
     if (unit == "%") return QString::number((int)std::lround(v * 100)) + "%";
     if (unit == "Hz" && v >= 1000) return QString::number(v / 1000.0, 'f', 1) + " kHz";
@@ -156,7 +160,7 @@ void Knob::paintEvent(QPaintEvent*) {
     bool bipolar = mn < 0 && mx > 0 && !isLog;
     p.setPen(QPen(theme::line, compact ? 2.5 : 3.5, Qt::SolidLine, Qt::RoundCap));
     p.drawArc(r, 225 * 16, -270 * 16);
-    p.setPen(QPen(theme::accent, compact ? 2.5 : 3.5, Qt::SolidLine, Qt::RoundCap));
+    p.setPen(QPen(param && param->automated ? QColor("#4f9cf5") : theme::accent, compact ? 2.5 : 3.5, Qt::SolidLine, Qt::RoundCap));
     if (bipolar) p.drawArc(r, 90 * 16, (int)(-(t - 0.5) * 270 * 16));
     else p.drawArc(r, 225 * 16, (int)(-t * 270 * 16));
     double ang = (225 - t * 270) * M_PI / 180.0;
@@ -189,6 +193,14 @@ void Knob::mouseMoveEvent(QMouseEvent* e) {
 }
 void Knob::mouseReleaseEvent(QMouseEvent*) { if (dragging) { dragging = false; emit released(); } }
 void Knob::mouseDoubleClickEvent(QMouseEvent*) { *val = def; update(); emit changed(); emit released(); }
+void Knob::contextMenuEvent(QContextMenuEvent* e) {
+    if (!param) { e->ignore(); return; }
+    QMenu m(this);
+    QAction* a = m.addAction("Show Automation"); QAction* d = m.addAction("Reset to Default");
+    QAction* got = m.exec(e->globalPos());
+    if (got == a) emit automate();
+    else if (got == d) { *val = def; update(); emit changed(); emit released(); }
+}
 void Knob::wheelEvent(QWheelEvent* e) {
     float step = isInt ? 1.f / std::max(1.f, mx - mn) : 0.03f;
     setNorm(norm() + (e->angleDelta().y() > 0 ? step : -step));
@@ -200,6 +212,7 @@ void Knob::wheelEvent(QWheelEvent* e) {
 // Track headers
 // ---------------------------------------------------------------------------------------
 static QString trackTag(const Track& t) {
+    if (t.type == Track::Bus) return "BUS";
     if (t.type == Track::Audio) return "AUD";
     const PatchDef* pd = findPatch(t.patch);
     QString c = pd ? QString::fromStdString(pd->category) : "Synths";
@@ -219,18 +232,20 @@ TrackHeader::TrackHeader(Studio* s, int index, QWidget* parent) : QWidget(parent
     auto* top = new QHBoxLayout; top->setSpacing(6);
     nameLbl = new QLabel(QString::fromStdString(t->name)); nameLbl->setObjectName("title");
     nameLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
-    subLbl = new QLabel(t->type == Track::Audio ? "Audio" : QString::fromStdString(t->patch)); subLbl->setObjectName("dim");
+    subLbl = new QLabel(t->type == Track::Bus ? "Shared effect" : t->type == Track::Audio ? "Audio" : QString::fromStdString(t->patch)); subLbl->setObjectName("dim");
     subLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
     top->addWidget(nameLbl, 1);
     v->addLayout(top);
     auto* row = new QHBoxLayout; row->setSpacing(5);
     muteBtn = new QToolButton; muteBtn->setText("M"); muteBtn->setObjectName("mute"); muteBtn->setToolTip("Mute");
     soloBtn = new QToolButton; soloBtn->setText("S"); soloBtn->setObjectName("solo"); soloBtn->setToolTip("Solo");
-    for (QToolButton* b : {muteBtn, soloBtn}) { b->setCheckable(true); b->setFixedSize(24, 22); b->setFocusPolicy(Qt::NoFocus); }
-    muteBtn->setStyleSheet("padding:0;font-weight:bold;"); soloBtn->setStyleSheet("padding:0;font-weight:bold;");
+    autoBtn = new QToolButton; autoBtn->setText("A"); autoBtn->setToolTip("Automation: let volume, pan or any control change over time");
+    for (QToolButton* b : {muteBtn, soloBtn, autoBtn}) { b->setCheckable(true); b->setFixedSize(24, 22); b->setFocusPolicy(Qt::NoFocus); }
+    muteBtn->setStyleSheet("padding:0;font-weight:bold;"); soloBtn->setStyleSheet("padding:0;font-weight:bold;"); autoBtn->setStyleSheet("padding:0;font-weight:bold;");
+    connect(autoBtn, &QToolButton::clicked, this, &TrackHeader::automationMenu);
     vol = new QSlider(Qt::Horizontal); vol->setRange(0, 100); vol->setFocusPolicy(Qt::NoFocus); vol->setToolTip("Volume");
     pan = new Knob("Pan", &t->pan, -1, 1, 0); pan->setToolTip("Pan (double-click to center)");
-    row->addWidget(muteBtn); row->addWidget(soloBtn); row->addWidget(vol, 1); row->addWidget(pan);
+    row->addWidget(muteBtn); row->addWidget(soloBtn); row->addWidget(autoBtn); row->addWidget(vol, 1); row->addWidget(pan);
     v->addLayout(row);
     refreshState();
     connect(muteBtn, &QToolButton::toggled, this, [this](bool on) { if (Track* t = st->track(idx)) { t->mute = on; st->commit(); } });
@@ -245,13 +260,59 @@ void TrackHeader::refreshState() {
     if (!t) return;
     QSignalBlocker b1(muteBtn), b2(soloBtn), b3(vol);
     muteBtn->setChecked(t->mute); soloBtn->setChecked(t->solo); vol->setValue((int)std::lround(t->vol * 100));
+    bool any = false;
+    for (const AutoLane& l : t->lanes) any |= l.active();
+    autoBtn->setChecked(t->showLane >= 0 || any);
     update();
+}
+
+void TrackHeader::automationMenu() {
+    Track* t = st->track(idx);
+    if (!t) return;
+    QMenu m(this);
+    auto entry = [&](QMenu* to, const QString& name, const std::string& target) {
+        QAction* a = to->addAction(name);
+        AutoLane* l = t->lane(target);
+        a->setCheckable(true); a->setChecked(l && !l->pts.empty());
+        a->setData(QString::fromStdString(target));
+    };
+    entry(&m, "Volume", "vol"); entry(&m, "Pan", "pan");
+    for (const Send& s : t->sends) if (Track* b = st->eng.proj.byId(s.bus)) entry(&m, "Send to " + QString::fromStdString(b->name), "send:" + std::to_string(s.bus));
+    auto plugin = [&](const Plugin& p, const std::string& prefix) {
+        QMenu* sub = m.addMenu(QString::fromStdString(p.name));
+        QMenu* to = sub;
+        for (size_t i = 0; i < p.params.size(); i++) {
+            if (p.params.size() > 30 && i % 25 == 0) to = sub->addMenu(QString("%1 – %2").arg(i + 1).arg(std::min(p.params.size(), i + 25)));
+            entry(to, QString::fromStdString(p.params[i].name), prefix + p.params[i].id);
+        }
+    };
+    m.addSeparator();
+    if (t->inst) plugin(*t->inst, "inst:");
+    for (auto& f : t->fx) plugin(*f, "fx" + std::to_string(f->id) + ":");
+    m.addSeparator();
+    AutoLane* shown = t->showLane >= 0 && t->showLane < (int)t->lanes.size() ? &t->lanes[t->showLane] : nullptr;
+    std::string current = shown ? shown->target : "";
+    QAction* hide = shown ? m.addAction("Hide Automation") : nullptr;
+    QAction* pause = shown && !shown->pts.empty() ? m.addAction(shown->on ? "Switch This Automation Off" : "Switch This Automation On") : nullptr;
+    QAction* clear = shown && !shown->pts.empty() ? m.addAction("Delete This Automation") : nullptr;
+    QAction* a = m.exec(autoBtn->mapToGlobal(QPoint(0, autoBtn->height())));
+    refreshState();
+    if (!a) return;
+    if (a == hide) st->showAutomation(idx, "");
+    else if (a == clear) st->removeAutomation(idx, current);
+    else if (a == pause) { if (AutoLane* l = t->lane(current)) { { auto lk = st->lock(); l->on = !l->on; } st->commit(); } }
+    else st->showAutomation(idx, a->data().toString().toStdString());
 }
 
 void TrackHeader::updateMeter() {
     Track* t = st->track(idx);
     if (!t) return;
-    float l = t->peakL.exchange(0), r = t->peakR.exchange(0);
+    float l = t->showL = t->peakL.exchange(0), r = t->showR = t->peakR.exchange(0);
+    AutoLane* lane = t->lane("vol");
+    if (lane && lane->active() && !st->autoWrite && !vol->isSliderDown()) {  // the fader follows its automation
+        QSignalBlocker b(vol);
+        vol->setValue((int)std::lround(lane->at(st->eng.posBeats()) * 100));
+    }
     float nl = std::max(l, mL * 0.82f), nr = std::max(r, mR * 0.82f);
     if (nl < 0.001f && nr < 0.001f && mL < 0.001f && mR < 0.001f) return;
     mL = nl; mR = nr;
@@ -327,6 +388,7 @@ HeaderColumn::HeaderColumn(Studio* s, QWidget* parent) : QWidget(parent), st(s) 
     menu->addAction("Software Instrument", this, [this] { emit addTrackRequested(0); });
     menu->addAction("Drum Kit", this, [this] { emit addTrackRequested(1); });
     menu->addAction("Audio (microphone / line / file)", this, [this] { emit addTrackRequested(2); });
+    menu->addAction("Shared Effect (reverb for several tracks)", this, [this] { emit addTrackRequested(3); });
     add->setMenu(menu);
     auto* lbl = new QLabel("TRACKS"); lbl->setObjectName("dim");
     th->addWidget(lbl); th->addStretch(); th->addWidget(add);
@@ -340,6 +402,7 @@ HeaderColumn::HeaderColumn(Studio* s, QWidget* parent) : QWidget(parent), st(s) 
     connect(st, &Studio::structureChanged, this, &HeaderColumn::rebuild);
     connect(st, &Studio::selectionChanged, this, &HeaderColumn::refreshSelection);
     connect(st, &Studio::controlsChanged, this, &HeaderColumn::refreshStates);
+    connect(st, &Studio::lanesChanged, this, &HeaderColumn::refreshStates);
 }
 
 void HeaderColumn::rebuild() {
@@ -397,13 +460,31 @@ QWidget* PluginPanel::makeCard(Plugin* pl, int fxIndex) {
                 Track* t = s->track(ti);
                 if (!t || fxIndex >= (int)t->fx.size()) return;
                 std::unique_ptr<Effect> dead;
-                { auto lk = s->lock(); dead = std::move(t->fx[fxIndex]); t->fx.erase(t->fx.begin() + fxIndex); }
+                { auto lk = s->lock(); dead = std::move(t->fx[fxIndex]); t->fx.erase(t->fx.begin() + fxIndex);
+                  std::string gone = "fx" + std::to_string(dead->id) + ":"; t->dropLanes([&](const std::string& x) { return !x.compare(0, gone.size(), gone); }); }
                 s->commit(true);
             });
         });
         head->addWidget(on); head->addWidget(rm);
     }
     v->addLayout(head);
+    HostedPart* outside = hostedPart(pl);
+    if (outside) {
+        auto* row = new QHBoxLayout;
+        auto* open = new QToolButton; open->setText("Open Its Window"); open->setFocusPolicy(Qt::NoFocus);
+        open->setEnabled(outside->host && outside->host->hasEditor());
+        auto* l = new QLabel(outside->host ? QString::fromStdString(outside->host->info.format).toUpper() + (pl->params.size() > 16 ? QString("  ·  first 16 of %1 controls").arg(pl->params.size()) : QString()) : QString("Its settings are kept in the project"));
+        l->setObjectName("dim");
+        row->addWidget(open); row->addWidget(l, 1); v->addLayout(row);
+        QWidget* win = window();
+        connect(open, &QToolButton::clicked, card, [s, ti, fxIndex, win] {
+            Track* t = s->track(ti);
+            Plugin* p = !t ? nullptr : fxIndex < 0 ? (Plugin*)t->inst.get() : (fxIndex < (int)t->fx.size() ? t->fx[fxIndex].get() : nullptr);
+            HostedPart* h = p ? hostedPart(p) : nullptr;
+            std::string err;
+            if (h && h->host && !h->host->openEditor(&err)) QMessageBox::information(win, "Plugin Window", QString::fromStdString(err));
+        });
+    }
     if (pl->type == "sampler" && fxIndex < 0) {  // sample chooser
         Instrument* inst = static_cast<Instrument*>(pl);
         auto* row = new QHBoxLayout;
@@ -424,10 +505,32 @@ QWidget* PluginPanel::makeCard(Plugin* pl, int fxIndex) {
             });
         });
     }
+    if (fxIndex >= 0 && static_cast<Effect*>(pl)->canKey) {  // sidechain
+        auto* row = new QHBoxLayout;
+        auto* l = new QLabel("Reacts to"); l->setObjectName("dim");
+        auto* cb = new QComboBox; cb->setFocusPolicy(Qt::NoFocus);
+        cb->setToolTip("Sidechain: pick another track, for example the drums, and this track gets quieter whenever it plays");
+        cb->addItem("This track", 0);
+        for (int i = 0; i < s->trackCount(); i++) {
+            Track* o = s->track(i);
+            if (i == ti || o->type == Track::Bus) continue;
+            cb->addItem(QString::fromStdString(o->name), o->id);
+            if (o->id == static_cast<Effect*>(pl)->key) cb->setCurrentIndex(cb->count() - 1);
+        }
+        connect(cb, &QComboBox::activated, card, [s, ti, fxIndex, cb] {
+            Track* t = s->track(ti);
+            if (!t || fxIndex >= (int)t->fx.size()) return;
+            { auto lk = s->lock(); t->fx[fxIndex]->key = cb->currentData().toInt(); }
+            s->commit();
+        });
+        row->addWidget(l); row->addWidget(cb, 1);
+        v->addLayout(row);
+    }
     auto* grid = new QGridLayout; grid->setSpacing(2);
-    int n = (int)pl->params.size(), rows = n > 5 ? 2 : 1, cols = (n + rows - 1) / rows;
+    int n = std::min((int)pl->params.size(), outside ? 16 : 1000), rows = n > 5 ? 2 : 1, cols = (n + rows - 1) / rows;
     for (int i = 0; i < n; i++) {
         Param* pr = &pl->params[i];
+        std::string target = (fxIndex >= 0 ? "fx" + std::to_string(static_cast<Effect*>(pl)->id) : "inst") + ":" + pr->id;
         QWidget* w;
         if (!pr->choices.empty()) {
             auto* box = new QWidget; box->setFixedSize(92, 84);
@@ -438,11 +541,14 @@ QWidget* PluginPanel::makeCard(Plugin* pl, int fxIndex) {
             for (auto& c : pr->choices) cb->addItem(QString::fromStdString(c));
             cb->setCurrentIndex((int)std::lround(pr->v));
             connect(cb, &QComboBox::activated, box, [s, pr](int idx) { pr->v = (float)idx; s->commit(); });
+            box->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(box, &QWidget::customContextMenuRequested, box, [s, ti, target](const QPoint&) { s->showAutomation(ti, target); });
             bl->addWidget(l); bl->addStretch(); bl->addWidget(cb); bl->addStretch();
             w = box;
         } else {
             auto* k = new Knob(pr);
             connect(k, &Knob::released, s, [s] { s->commit(); });
+            connect(k, &Knob::automate, s, [s, ti, target] { s->showAutomation(ti, target); });
             w = k;
         }
         grid->addWidget(w, i / cols, i % cols, Qt::AlignCenter);
@@ -458,13 +564,25 @@ void PluginPanel::rebuild() {
     auto* h = new QHBoxLayout(inner); h->setContentsMargins(0, 0, 0, 0); h->setSpacing(10);
     Track* t = st->curTrack();
     if (!t) { title->setText("No track selected"); area->setWidget(inner); return; }
-    title->setText(QString::fromStdString(t->name) + (t->type == Track::Midi ? "  ·  " + QString::fromStdString(t->patch) : "  ·  Audio track"));
+    title->setText(QString::fromStdString(t->name) + (t->type == Track::Midi ? "  ·  " + QString::fromStdString(t->patch) : (t->type == Track::Bus ? "  ·  Shared effect" : "  ·  Audio track")));
     if (t->inst) h->addWidget(makeCard(t->inst.get(), -1));
     for (int i = 0; i < (int)t->fx.size(); i++) h->addWidget(makeCard(t->fx[i].get(), i));
     auto* add = new QToolButton; add->setIcon(theme::icon("plus", theme::text, 14)); add->setText(" Add Effect");
     add->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); add->setPopupMode(QToolButton::InstantPopup); add->setFocusPolicy(Qt::NoFocus);
     auto* menu = new QMenu(add);
     Studio* s = st; int ti = st->selTrack();
+    QWidget* win = window();
+    menu->addAction("Outside Plugin…", s, [s, ti, win] {
+        QTimer::singleShot(0, s, [s, ti, win] {
+            Track* t = s->track(ti);
+            if (!t || t->fx.size() >= 8) return;
+            PluginDialog d(false, win);
+            if (d.exec() != QDialog::Accepted || d.chosen().id.empty()) return;
+            QString err;
+            if (!s->addOutsideEffect(ti, d.chosen(), &err)) QMessageBox::warning(win, "Outside Plugin", "The plugin could not be used:\n" + err);
+        });
+    });
+    menu->addSeparator();
     for (const TypeInfo& ti2 : effectTypes()) {
         std::string type = ti2.type;
         menu->addAction(QString::fromStdString(ti2.name), s, [s, ti, type] {
@@ -473,7 +591,7 @@ void PluginPanel::rebuild() {
                 if (!t || t->fx.size() >= 8) return;
                 auto fx = makeEffect(type);
                 fx->prepare(s->eng.sr);
-                { auto lk = s->lock(); t->fx.push_back(std::move(fx)); }
+                { auto lk = s->lock(); t->addEffect(std::move(fx)); }
                 s->commit(true);
             });
         });
@@ -502,6 +620,17 @@ LibraryPanel::LibraryPanel(Studio* s, QWidget* parent) : QWidget(parent), st(s) 
     }
     tree->expandAll();
     v->addWidget(tree, 1);
+    auto* more = new QPushButton("Outside Instruments…"); more->setFocusPolicy(Qt::NoFocus); more->setToolTip("Instruments made by others in the CLAP, VST3 and LV2 formats");
+    v->addWidget(more);
+    connect(more, &QPushButton::clicked, this, [this] {
+        PluginDialog d(true, window());
+        if (d.exec() != QDialog::Accepted || d.chosen().id.empty()) return;
+        Track* t = st->curTrack();
+        if (!t || t->type != Track::Midi) st->selectTrack(st->addTrack(Track::Midi, "Grand Piano"));
+        QString err;
+        if (!st->useInstrument(st->selTrack(), d.chosen(), &err)) QMessageBox::warning(window(), "Outside Instruments", "The plugin could not be used:\n" + err);
+        emit st->selectionChanged();
+    });
     connect(tree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
         if (!it->parent()) return;
         QString patch = it->text(0);

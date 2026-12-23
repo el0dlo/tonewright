@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.el0dlo.tonewright</id>
+  <name>Tonewright Studio</name>
+  <summary>Play, record, arrange and mix music</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.el0dlo"><name>el0dlo</name></developer>
+  <description>
+    <p>Tonewright Studio is a music studio for Linux. Pick a sound, play it from your computer keyboard or a MIDI controller, stack up loops and recordings, shape them with effects, and export a finished song.</p>
+    <ul>
+      <li>34 ready-made instrument sounds, a sampler and 61 editable loops</li>
+      <li>MIDI and audio recording with takes, count-in and punch recording</li>
+      <li>16 effects, a mixer with shared effects and sidechain, and automation</li>
+      <li>Plugins in the CLAP, VST3 and LV2 formats</li>
+      <li>Time-stretch and pitch change, fades and crossfades</li>
+      <li>Export to WAV, FLAC and Ogg Vorbis, as one song or one file per track, and to MIDI</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">tonewright.desktop</launchable>
+  <provides><binary>tonewright</binary></provides>
+  <url type="homepage">https://github.com/el0dlo/tonewright</url>
+  <url type="bugtracker">https://github.com/el0dlo/tonewright/issues</url>
+  <url type="help">https://github.com/el0dlo/tonewright/blob/main/docs/USER_GUIDE.md</url>
+  <url type="vcs-browser">https://github.com/el0dlo/tonewright</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The main window with the sound library, the tracks and the timeline</caption>
+      <image>https://raw.githubusercontent.com/el0dlo/tonewright/main/docs/images/controls.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The piano roll</caption>
+      <image>https://raw.githubusercontent.com/el0dlo/tonewright/main/docs/images/piano-roll.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.5.0" date="2026-12-23"/>
+    <release version="0.4.1" date="2026-12-22"/>
+  </releases>
+</component>

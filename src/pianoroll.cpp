@@ -107,7 +107,9 @@ void PianoRoll::paintEvent(QPaintEvent* ev) {
     double b0 = std::max(0.0, std::floor(xToBeat(KEYW) / step) * step);
     for (double b = b0; beatToX(b) < W; b += step) {
         int x = beatToX(b);
-        bool bar = std::fabs(std::fmod(b + 1e-9, 4.0)) < 1e-6, beat = std::fabs(std::fmod(b + 1e-9, 1.0)) < 1e-6;
+        const Project& pr = st->eng.proj;
+        double inBar = c->start + b - pr.barFloor(c->start + b + 1e-6), unit = 4.0 / pr.sigAt(c->start + b).den;
+        bool bar = std::fabs(inBar) < 1e-5, beat = std::fabs(inBar - std::round(inBar / unit) * unit) < 1e-5;
         p.setPen(bar ? QColor("#4a5163") : (beat ? QColor("#333847") : QColor("#272b35")));
         p.drawLine(x, TOPH, x, H);
     }
@@ -132,14 +134,16 @@ void PianoRoll::paintEvent(QPaintEvent* ev) {
     // top ruler
     p.fillRect(0, 0, W, TOPH, theme::panel);
     QFont f = font(); f.setPointSizeF(8); p.setFont(f);
-    int startBar = (int)std::floor(c->start / 4.0);
-    for (double b = std::floor(std::max(0.0, xToBeat(KEYW))); beatToX(b) < W; b += 1) {
+    const Project& pr = st->eng.proj;
+    double tick = std::min(1.0, 4.0 / pr.sigAt(c->start).den);
+    for (double b = std::floor(std::max(0.0, xToBeat(KEYW))); beatToX(b) < W; b += tick) {
         int x = beatToX(b);
         if (x < KEYW) continue;
-        bool bar = ((long)b) % 4 == 0;
+        int number = pr.barAt(c->start + b + 1e-6);
+        bool bar = std::fabs(pr.barStart(number) - c->start - b) < 1e-6;
         p.setPen(bar ? theme::dim : theme::line);
         p.drawLine(x, bar ? 4 : 13, x, TOPH);
-        if (bar && ppb * 4 > 40) p.drawText(x + 4, 14, QString::number(startBar + (long)b / 4 + 1));
+        if (bar && ppb * 4 > 40) p.drawText(x + 4, 14, QString::number(number + 1));
     }
     // keys
     p.fillRect(0, 0, KEYW, H, theme::panel);
@@ -238,7 +242,7 @@ void PianoRoll::mousePressEvent(QMouseEvent* e) {
             for (Note& o : c->notes) o.sel = false;
             c->notes.push_back(n);
             if (start + n.len > c->contentLen) {  // grow the region to fit, in whole bars
-                double grown = std::ceil((start + n.len) / 4.0) * 4.0;
+                double grown = st->eng.proj.barCeil(c->start + start + n.len) - c->start;
                 if (c->len <= c->contentLen + 1e-9) c->len = grown;
                 c->contentLen = grown;
             }
@@ -324,7 +328,7 @@ void PianoRoll::mouseReleaseEvent(QMouseEvent*) {
         for (const Note& n : c->notes) end = std::max(end, n.start + n.len);
         if (end > c->contentLen + 1e-9) {
             auto lk = st->lock();
-            double grown = std::ceil(end / 4.0 - 1e-9) * 4.0;
+            double grown = st->eng.proj.barCeil(c->start + end) - c->start;
             if (c->len <= c->contentLen + 1e-9) c->len = grown;
             c->contentLen = grown;
         }

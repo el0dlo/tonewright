@@ -2,12 +2,22 @@
 // undo history and project file handling.
 #pragma once
 #include "engine.h"
+#include "host.h"
 #include "patches.h"
+#include <sndfile.h>
 #include <QByteArray>
+#include <QDateTime>
+#include <QJsonObject>
+#include <QList>
+#include <QLockFile>
 #include <QObject>
+#include <QSize>
 #include <QString>
+#include <future>
+#include <map>
 #include <mutex>
 #include <vector>
+class QTimer;
 
 // One physical control of a MIDI controller (pad or knob) and what it does in the app.
 struct MidiSlot {
@@ -26,10 +36,14 @@ struct MidiSlot {
     int last = 0, heldTrack = -1;    // runtime
 };
 
+// A stretched and pitched copy (stretch.cpp). stretch 2 = twice as long.
+std::shared_ptr<AudioData> shapeAudio(const AudioData& in, double stretch, float semitones, int sr);
+
 class Studio : public QObject {
     Q_OBJECT
 public:
     explicit Studio(QObject* parent = nullptr);
+    ~Studio() override { closeTake(false); }
 
     Engine eng;
     QString filePath;
@@ -59,6 +73,53 @@ public:
     bool save(const QString& path, QString* err);
     QByteArray serialize();
     bool deserialize(const QByteArray& data, QString* err = nullptr);
+
+    // Autosave: while there are unsaved changes a copy is kept in autosaveDir(). It is removed when the project is saved
+    // or closed normally, so a copy left behind by a program that no longer runs means there is work to recover.
+    struct Recovery { QString file, name, original; QDateTime when; };
+    static QString autosaveDir();
+    void autosave();
+    void endAutosave();  // the project was saved or deliberately discarded
+    static QList<Recovery> recoverable();
+    bool recover(const Recovery& r, QString* err);
+    static void discard(const Recovery& r);
+
+    // Stretch and pitch of audio regions (stretch.cpp)
+    void updateShapes();   // starts what is missing in the background
+    void finishShaping();  // waits until every region has its final sound; call before exporting
+    bool isShaping() const { return !shaping.empty(); }
+    static void reshape(Clip& c, double stretch, float pitch);  // caller holds the lock and commits
+
+    // Mixer
+    int addBus(const QString& kind);  // "reverb", "delay", "chorus" or "" for an empty group
+    void setSend(int track, int bus, float level);
+    void showAutomation(int track, const std::string& target);  // draws it on the track; empty = hide
+    void removeAutomation(int track, const std::string& target);
+    static QString targetName(Track& t, const std::string& target);  // "Cutoff" for an automation lane
+    float targetValue(Track& t, AutoLane& l) const;                  // the control's own setting, 0..1
+    // While on, moving any control during playback writes automation.
+    bool autoWrite = false;
+    void writeAutomation();  // call regularly during playback
+    static void simplify(std::vector<AutoPoint>& p, float tolerance);
+
+    // Outside plugins. The first two return false and a reason if the plugin cannot be used.
+    bool useInstrument(int track, const PluginInfo& p, QString* err);
+    bool addOutsideEffect(int track, const PluginInfo& p, QString* err);
+    void idleHosts();  // call about 30 times a second
+    Hosts hosts;
+
+    // Markers name places in the song.
+    void addMarker(double beat, const QString& name);  // empty: "Marker 1", "Marker 2" …
+    void sortMarkers();                                // after one was moved
+    void toMarker(int direction);                      // plays on from the next (1) or previous (-1) one
+    float regionPeak(const Clip& c) const;             // loudest sample of the part that is heard, before the region's gain
+    bool crossfade();                                  // the selected region with its neighbours
+
+    static bool parseTimeSig(const QString& text, QSize& out);  // "7/8" -> 7, 8
+    void setTimeSig(int bar, int num, int den);                 // from this bar on; num 0 removes a change
+
+    bool importMidi(const QString& path, QString* err);
+    bool exportMidi(const QString& path, QString* err);
 
     int addTrack(Track::Type type, const QString& patch, const QString& name = QString());
     void deleteTrack(int i);
@@ -94,6 +155,7 @@ public:
     QString slotSignal(int i) const;
 
 signals:
+    void lanesChanged();  // automation was written or removed
     void structureChanged();  // rebuild track headers and plugin panels
     void contentChanged();    // clips / notes changed: repaint
     void selectionChanged();
@@ -105,6 +167,20 @@ signals:
     void midiMapChanged();
 
 private:
+    std::unique_ptr<QLockFile> autosaveLock;  // shows other instances that this one is still running
+    QString autosaveFile;
+    QByteArray autosaved;
+    SNDFILE* takeFile = nullptr;  // audio being recorded, written along the way
+    size_t takeFrames = 0;
+    void closeTake(bool remove);
+    struct ShapeJob { std::shared_ptr<AudioData> src; double stretch; float pitch; std::promise<std::shared_ptr<AudioData>> done; std::future<std::shared_ptr<AudioData>> result; };
+    std::vector<std::shared_ptr<ShapeJob>> shaping;
+    QTimer *shapeTimer = nullptr, *settle = nullptr;
+    void collectShapes(bool wait);
+    std::map<std::pair<int, std::string>, float> written;  // last seen control settings while writing automation
+    std::map<std::pair<int, std::string>, double> writtenAt;
+    bool writing = false;
+    bool hostEdits = false; qint64 hostEditAt = 0;  // something was changed in a plugin's own window
     std::vector<QByteArray> history;
     int undoIdx = -1;
     void resetHistory();

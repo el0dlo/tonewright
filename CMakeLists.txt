@@ -18,6 +18,8 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(PA REQUIRED IMPORTED_TARGET portaudio-2.0)
 pkg_check_modules(SNDFILE REQUIRED IMPORTED_TARGET sndfile)
 pkg_check_modules(ALSA REQUIRED IMPORTED_TARGET alsa)
+pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)      # windows of outside plugins
+pkg_check_modules(LILV IMPORTED_TARGET lilv-0 lv2)       # LV2 plugins; optional
 
 add_executable(tonewright
   src/main.cpp
@@ -26,17 +28,49 @@ add_executable(tonewright
   src/engine.cpp
   src/patches.cpp
   src/studio.cpp
+  src/autosave.cpp
+  src/midifile.cpp
+  src/stretch.cpp
+  src/mixer.cpp
+  src/host.cpp
+  src/host.h
+  src/host_window.cpp
+  src/host_clap.cpp
+  src/host_lv2.cpp
+  src/host_vst3.cpp
+  src/plugin_dialog.cpp
+  third_party/vst3/pluginterfaces/base/coreiids.cpp
+  third_party/vst3/pluginterfaces/base/funknown.cpp
   src/widgets.cpp
   src/arrange.cpp
   src/pianoroll.cpp
   src/mainwindow.cpp
   src/controller.cpp
   src/selftest.cpp
+  src/selftest_features.cpp
   src/studio.h
   src/ui.h
 )
+target_include_directories(tonewright SYSTEM PRIVATE third_party/signalsmith third_party/clap third_party/vst3)
 target_compile_options(tonewright PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
-target_link_libraries(tonewright PRIVATE Qt6::Widgets PkgConfig::PA PkgConfig::SNDFILE PkgConfig::ALSA pthread)
+target_link_libraries(tonewright PRIVATE Qt6::Widgets PkgConfig::PA PkgConfig::SNDFILE PkgConfig::ALSA PkgConfig::X11 pthread ${CMAKE_DL_LIBS})
+if(LILV_FOUND)
+  target_link_libraries(tonewright PRIVATE PkgConfig::LILV)
+  target_compile_definitions(tonewright PRIVATE TONEWRIGHT_LV2)
+else()
+  message(STATUS "lilv not found: outside plugins work in the CLAP and VST3 formats only")
+endif()
+target_compile_definitions(tonewright PRIVATE TONEWRIGHT_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(tonewright PRIVATE $<IF:$<CONFIG:Debug>,DEVELOPMENT=1,RELEASE=1>)  # asked for by the VST3 headers
+set_source_files_properties(third_party/vst3/pluginterfaces/base/coreiids.cpp third_party/vst3/pluginterfaces/base/funknown.cpp PROPERTIES COMPILE_OPTIONS "-w" SKIP_AUTOGEN ON)
+
+# A small plugin used by the self-test (tests/); not installed
+option(TONEWRIGHT_TESTS "Build the test plugin" ON)
+if(TONEWRIGHT_TESTS)
+  add_library(test_plugin MODULE tests/test_plugin.cpp)
+  target_include_directories(test_plugin SYSTEM PRIVATE third_party/clap)
+  set_target_properties(test_plugin PROPERTIES PREFIX "" SUFFIX ".clap" AUTOMOC OFF LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test-plugins)
+endif()
 
 # Fast export and import, written in Rust (rust/). Without Cargo the C++ versions are used instead.
 find_program(CARGO cargo)
@@ -60,6 +94,7 @@ install(TARGETS tonewright RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES data/tonewright.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES data/tonewright.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES data/tonewright-mime.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/mime/packages RENAME tonewright.xml)
+install(FILES data/io.github.el0dlo.tonewright.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 
 # Packages: cpack -G DEB | RPM | TGZ   (run inside the build directory, on the distribution you target)
 set(CPACK_PACKAGE_NAME "tonewright")
@@ -70,9 +105,9 @@ set(CPACK_PACKAGE_FILE_NAME "tonewright-${PROJECT_VERSION}-linux-${CMAKE_SYSTEM_
 set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
 set(CPACK_STRIP_FILES ON)
 set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6widgets6, libportaudio2, libsndfile1, libasound2 | libasound2t64")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6widgets6, libportaudio2, libsndfile1, libasound2 | libasound2t64, libx11-6, liblilv-0-0")
 set(CPACK_RPM_PACKAGE_LICENSE "MIT")
 set(CPACK_RPM_PACKAGE_GROUP "Applications/Multimedia")
-set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtbase, portaudio, libsndfile, alsa-lib")
+set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtbase, portaudio, libsndfile, alsa-lib, libX11, lilv-libs")
 set(CPACK_RPM_PACKAGE_AUTOREQ OFF)
 include(CPack)

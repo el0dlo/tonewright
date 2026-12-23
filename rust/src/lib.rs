@@ -8,9 +8,9 @@ use std::{ffi::c_void, slice};
 #[repr(C)]
 pub struct ExportJob {
     ctx: *mut c_void,
-    /// Renders the next `n` frames of one track. Different tracks are rendered on different threads.
-    render: extern "C" fn(*mut c_void, u32, *mut f32, *mut f32, u32),
-    /// Applies the master volume and limiter in place.
+    /// Renders the next `n` frames of one group of tracks into the caller's own buffers. Groups run on different threads.
+    render: extern "C" fn(*mut c_void, u32, u32),
+    /// Mixes the frames that were just rendered: shared effects, master volume and limiter.
     master: extern "C" fn(*mut c_void, *mut f32, *mut f32, u32),
     /// Writes interleaved stereo frames to the file; returns false when that fails.
     encode: extern "C" fn(*mut c_void, *const f32, u64) -> bool,
@@ -20,8 +20,8 @@ struct Shared<'a>(&'a ExportJob);
 // SAFETY: the C++ side promises that its callbacks may run on other threads.
 unsafe impl Sync for Shared<'_> {}
 impl Shared<'_> {
-    fn render(&self, track: usize, l: &mut [f32], r: &mut [f32]) {
-        (self.0.render)(self.0.ctx, track as u32, l.as_mut_ptr(), r.as_mut_ptr(), l.len() as u32)
+    fn render(&self, group: usize, n: usize) {
+        (self.0.render)(self.0.ctx, group as u32, n as u32)
     }
     fn master(&self, l: &mut [f32], r: &mut [f32]) {
         (self.0.master)(self.0.ctx, l.as_mut_ptr(), r.as_mut_ptr(), l.len() as u32)
@@ -31,18 +31,24 @@ impl Shared<'_> {
     }
 }
 
+/// Frames the callbacks are asked for at most: the size of the caller's buffers.
+#[no_mangle]
+pub extern "C" fn tw_export_part() -> u32 {
+    export::PART as u32
+}
+
 /// Renders, mixes and writes a song. Returns false if the file could not be written.
 ///
 /// # Safety
 /// The callbacks must accept being called from other threads as described on `ExportJob`.
 #[no_mangle]
-pub unsafe extern "C" fn tw_export(job: *const ExportJob, tracks: u32, frames: u64, tail: u64) -> bool {
+pub unsafe extern "C" fn tw_export(job: *const ExportJob, groups: u32, frames: u64, tail: u64) -> bool {
     let job = Shared(unsafe { &*job });
     export::run(
-        tracks as usize,
+        groups as usize,
         frames as usize,
         tail as usize,
-        &|t, l, r| job.render(t, l, r),
+        &|g, n| job.render(g, n),
         &mut |l, r| job.master(l, r),
         &|x| job.encode(x),
     )

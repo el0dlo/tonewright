@@ -112,7 +112,7 @@ void applyPatch(Track& t, const PatchDef& p, int sr) {
         if (!e) continue;
         for (auto& kv : f.params) e->set(kv.first, kv.second);
         e->prepare(sr);
-        t.fx.push_back(std::move(e));
+        t.addEffect(std::move(e));
     }
     t.patch = p.name;
     t.active.clear();

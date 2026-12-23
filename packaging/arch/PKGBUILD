@@ -6,8 +6,8 @@ pkgdesc="Music studio: software instruments, effects, MIDI and audio recording"
 arch=('x86_64' 'aarch64')
 url="https://github.com/el0dlo/tonewright"
 license=('MIT')
-depends=('qt6-base' 'portaudio' 'libsndfile' 'alsa-lib' 'hicolor-icon-theme')
-makedepends=('cmake' 'rust')
+depends=('qt6-base' 'portaudio' 'libsndfile' 'alsa-lib' 'libx11' 'lilv' 'hicolor-icon-theme')
+makedepends=('cmake' 'rust' 'lv2')
 optdepends=('pipewire-alsa: audio through PipeWire' 'pipewire-jack: low-latency audio through PipeWire')
 options=('!debug')
 
