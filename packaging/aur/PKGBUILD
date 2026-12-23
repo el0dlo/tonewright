@@ -3,7 +3,7 @@
 # run `updpkgsums` (from pacman-contrib) and `makepkg --printsrcinfo > .SRCINFO`.
 _ghuser=el0dlo
 pkgname=tonewright
-pkgver=0.4.1
+pkgver=0.5.0
 pkgrel=1
 pkgdesc="Music studio: software instruments, effects, MIDI and audio recording"
 arch=('x86_64' 'aarch64')
@@ -13,7 +13,7 @@ depends=('qt6-base' 'portaudio' 'libsndfile' 'alsa-lib' 'hicolor-icon-theme')
 makedepends=('cmake' 'rust')
 optdepends=('pipewire-alsa: audio through PipeWire' 'pipewire-jack: low-latency audio through PipeWire')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/$_ghuser/tonewright/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('f282da404e0a1e9573bba868d0e05d0d1497a4cda14ec17c091877d9a71ac50f')
+sha256sums=('4cbf4e38ff24916c0f9addbf66d70d2d988b60776eda96008fd9287e4e7d9d22')
 
 build() {
   cmake -S "$pkgname-$pkgver" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
