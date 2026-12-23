@@ -1,5 +1,6 @@
 // Theme, knobs, track headers, plugin panel, library, loop browser, on-screen keyboard.
 #include "ui.h"
+#include <QHideEvent>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QFileDialog>
@@ -688,6 +689,12 @@ LoopBrowser::LoopBrowser(Studio* s, QWidget* parent) : QWidget(parent), st(s) {
 
 int LoopBrowser::transpose() const { int k = keyBox->currentIndex(); return k > 6 ? k - 12 : k; }
 
+// A preview must not go on where its Stop button cannot be seen.
+void LoopBrowser::hideEvent(QHideEvent* e) {
+    if (!e->spontaneous() && previewBtn->isChecked()) preview(false);
+    QWidget::hideEvent(e);
+}
+
 void LoopBrowser::preview(bool on) {
     QListWidgetItem* it = list->currentItem();
     if (on && !it) on = false;
@@ -793,7 +800,18 @@ void KeyboardWidget::mouseMoveEvent(QMouseEvent* e) {
 }
 void KeyboardWidget::mouseReleaseEvent(QMouseEvent*) { play(mouseNote, false); mouseNote = -1; }
 
-bool KeyboardWidget::handleKey(int key, bool press) {
+// The place of a key on the keyboard, because its letter can change while it is held (Shift, another layout).
+static int keyPlace(int key, quint32 scan) { return scan ? -(int)scan : key; }
+
+bool KeyboardWidget::letGo(int key, quint32 scan) {
+    int id = keyPlace(key, scan);
+    if (!keyNote.contains(id)) return false;
+    play(keyNote.take(id), false);
+    return true;
+}
+
+bool KeyboardWidget::handleKey(int key, bool press, quint32 scan) {
+    if (!press && letGo(key, scan)) return true;
     static const QHash<int, int> map{{Qt::Key_A, 0}, {Qt::Key_W, 1}, {Qt::Key_S, 2}, {Qt::Key_E, 3}, {Qt::Key_D, 4}, {Qt::Key_F, 5},
         {Qt::Key_T, 6}, {Qt::Key_G, 7}, {Qt::Key_Y, 8}, {Qt::Key_H, 9}, {Qt::Key_U, 10}, {Qt::Key_J, 11}, {Qt::Key_K, 12},
         {Qt::Key_O, 13}, {Qt::Key_L, 14}, {Qt::Key_P, 15}, {Qt::Key_Semicolon, 16}};
@@ -802,13 +820,7 @@ bool KeyboardWidget::handleKey(int key, bool press) {
         return true;
     }
     if (!map.contains(key)) return false;
-    if (press) {
-        if (keyNote.contains(key)) return true;
-        int note = octave * 12 + 12 + map[key];
-        keyNote[key] = note;
-        play(note, true);
-    } else if (keyNote.contains(key)) {
-        play(keyNote.take(key), false);
-    }
+    int id = keyPlace(key, scan);
+    if (press && !keyNote.contains(id)) play(keyNote[id] = octave * 12 + 12 + map[key], true);
     return true;
 }

@@ -87,15 +87,49 @@ static void checkFastMedia() {
     if (fails == failed) fprintf(stderr, "fast media: same results as the C++ code\n");
 }
 
+std::unique_ptr<QTemporaryDir> selfTestFolders() {
+    auto d = std::make_unique<QTemporaryDir>();
+    QDir(d->path()).mkpath("config"); QDir(d->path()).mkpath("data"); QDir(d->path()).mkpath("Music");
+    QFile f(d->path() + "/config/user-dirs.dirs");
+    if (f.open(QIODevice::WriteOnly)) f.write("XDG_MUSIC_DIR=\"" + d->path().toLocal8Bit() + "/Music\"\n");
+    qputenv("XDG_CONFIG_HOME", (d->path() + "/config").toLocal8Bit());
+    qputenv("XDG_DATA_HOME", (d->path() + "/data").toLocal8Bit());
+    return d;
+}
+
+FakeKeys::FakeKeys(const char* name, bool keyboard) {
+    if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_OUTPUT, 0) < 0) { seq = nullptr; return; }
+    snd_seq_set_client_name(seq, name);
+    port = snd_seq_create_simple_port(seq, "out", SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ | SND_SEQ_PORT_CAP_NO_EXPORT,
+                                      SND_SEQ_PORT_TYPE_MIDI_GENERIC | (keyboard ? SND_SEQ_PORT_TYPE_HARDWARE : SND_SEQ_PORT_TYPE_APPLICATION));
+}
+void FakeKeys::unplug() { if (seq) snd_seq_close(seq); seq = nullptr; }
+int FakeKeys::listeners() const {
+    snd_seq_query_subscribe_t* q; snd_seq_query_subscribe_alloca(&q);
+    snd_seq_addr_t me{(unsigned char)snd_seq_client_id(seq), (unsigned char)port};
+    snd_seq_query_subscribe_set_root(q, &me);
+    snd_seq_query_subscribe_set_type(q, SND_SEQ_QUERY_SUBS_READ);
+    for (int n = 0;; n++) { snd_seq_query_subscribe_set_index(q, n); if (snd_seq_query_port_subscribers(seq, q) < 0) return n; }
+}
+void FakeKeys::send(snd_seq_event_t& e) {
+    snd_seq_ev_set_source(&e, port); snd_seq_ev_set_subs(&e); snd_seq_ev_set_direct(&e);
+    snd_seq_event_output(seq, &e); snd_seq_drain_output(seq);
+}
+void FakeKeys::note(int n, int vel) {
+    snd_seq_event_t e; snd_seq_ev_clear(&e);
+    if (vel > 0) snd_seq_ev_set_noteon(&e, 0, n, vel); else snd_seq_ev_set_noteoff(&e, 0, n, 0);
+    send(e);
+}
+void FakeKeys::pedal(bool down) { snd_seq_event_t e; snd_seq_ev_clear(&e); snd_seq_ev_set_controller(&e, 0, 64, down ? 127 : 0); send(e); }
+
 int runSelfTest(MainWindow& win, Studio& st, const QString& audioFile) {
-    QTemporaryDir data;  // autosaves and recordings of the test stay away from the user's own
-    qputenv("XDG_DATA_HOME", data.path().toLocal8Bit());
     if (!qEnvironmentVariableIsEmpty("TONEWRIGHT_SELFTEST_PART")) {
         checkFeatures(win, st);
         st.dirty = false;
         fprintf(stderr, fails ? "SELFTEST: %d FAILURES\n" : "SELFTEST: this part passed\n", fails);
         return fails ? 1 : 0;
     }
+    for (int s : {16, 32, 256}) CHECK(win.windowIcon().availableSizes().contains(QSize(s, s)) && !win.windowIcon().pixmap(s).isNull());  // the built-in icon
     auto* arr = win.findChild<ArrangeView*>();
     auto* roll = win.findChild<PianoRoll*>();
     auto* tabs = win.findChild<QTabWidget*>();
@@ -324,45 +358,33 @@ int runSelfTest(MainWindow& win, Studio& st, const QString& audioFile) {
     float released = st.track(3)->peakL.load();
     CHECK(held > 0.01f); CHECK(released < held * 0.1f);
 
-    // the real path: a virtual USB-style keyboard sends every key through ALSA into the app
+    // the real path: a pretend USB keyboard sends every key through ALSA into the app
     {
-        st.eng.startMidi();
-        snd_seq_t* seq = nullptr;
-        if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_OUTPUT, 0) < 0) {  // e.g. build servers without sound devices
-            seq = nullptr;
-            fprintf(stderr, "keyboard path: skipped (no ALSA sequencer on this machine)\n");
-        }
-        if (seq) {
-            snd_seq_set_client_name(seq, "Selftest Keys");
-            int port = snd_seq_create_simple_port(seq, "out", SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ, SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION);
-            auto send = [&](int type, int note, int vel) {
-                snd_seq_event_t e; snd_seq_ev_clear(&e);
-                snd_seq_ev_set_source(&e, port); snd_seq_ev_set_subs(&e); snd_seq_ev_set_direct(&e);
-                if (type == 0) snd_seq_ev_set_noteon(&e, 0, note, vel); else snd_seq_ev_set_noteoff(&e, 0, note, 0);
-                snd_seq_event_output(seq, &e); snd_seq_drain_output(seq);
-            };
-            QThread::msleep(500); ev();  // hot-plug detection connects the app to the new keyboard
-            bool found = false;
-            for (auto& d : st.eng.midiDevices()) found |= d == "Selftest Keys";
-            CHECK(found);
+        FakeKeys keys("Selftest Keys", true);
+        if (!keys.ok()) fprintf(stderr, "keyboard path: skipped (no ALSA sequencer on this machine)\n");
+        else {
+            st.eng.startMidi();
+            auto d = st.eng.midiDevices();
+            bool alone = std::find(d.begin(), d.end(), "Selftest Keys") != d.end() && keys.listeners() == 1;
+            CHECK(alone);  // connected by itself, and nobody else hears what is played now
             const char* kinds[] = {"Grand Piano", "Vintage Electric Piano", "Jazz Organ", "Classic Saw Lead", "Nylon Guitar", "Studio Kit"};
             for (const char* patch : kinds) {
+                if (!alone) break;
                 st.newProject(false); st.setPatch(0, patch); ev();
                 int silent = 0; QString which;
                 for (int note = 0; note < 128; note++) {
-                    send(0, note, 100);
+                    keys.note(note, 100);
                     for (int w = 0; w < 40; w++) { QThread::msleep(1); pump(st.eng, 256); if (st.track(0)->peakL.load() > 0.0005f) break; }
                     pump(st.eng, 2400);
                     if (st.track(0)->peakL.load() < 0.0005f) { silent++; which += QString::number(note) + " "; }
-                    send(1, note, 0); QThread::msleep(2); pump(st.eng, 256);
+                    keys.note(note, 0); QThread::msleep(2); pump(st.eng, 256);
                     st.track(0)->inst->reset(); st.track(0)->peakL.store(0);
                 }
                 fprintf(stderr, "keyboard -> %-24s %d of 128 keys sounded%s%s\n", patch, 128 - silent, silent ? ", silent: " : "", qPrintable(which));
                 CHECK(silent == 0);
             }
-            snd_seq_close(seq);
+            st.eng.stopMidi();
         }
-        st.eng.stopMidi();
     }
     st.newProject(true); ev();
     st.dirty = false;

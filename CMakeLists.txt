@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(tonewright VERSION 0.5.0 LANGUAGES CXX)
+project(tonewright VERSION 0.6.0 LANGUAGES CXX)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "Tonewright Studio is a Linux-only application (ALSA / PipeWire / JACK).")
@@ -12,6 +12,7 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 find_package(PkgConfig REQUIRED)
@@ -32,6 +33,7 @@ add_executable(tonewright
   src/midifile.cpp
   src/stretch.cpp
   src/mixer.cpp
+  src/mcp.cpp
   src/host.cpp
   src/host.h
   src/host_window.cpp
@@ -50,6 +52,7 @@ add_executable(tonewright
   src/selftest_features.cpp
   src/studio.h
   src/ui.h
+  data/icons/icons.qrc
 )
 target_include_directories(tonewright SYSTEM PRIVATE third_party/signalsmith third_party/clap third_party/vst3)
 target_compile_options(tonewright PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
@@ -92,7 +95,7 @@ endif()
 include(GNUInstallDirs)
 install(TARGETS tonewright RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES data/tonewright.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-install(FILES data/tonewright.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(DIRECTORY data/icons/hicolor DESTINATION ${CMAKE_INSTALL_DATADIR}/icons)  # drawn by data/icons/make-icons.py
 install(FILES data/tonewright-mime.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/mime/packages RENAME tonewright.xml)
 install(FILES data/io.github.el0dlo.tonewright.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 
@@ -105,9 +108,13 @@ set(CPACK_PACKAGE_FILE_NAME "tonewright-${PROJECT_VERSION}-linux-${CMAKE_SYSTEM_
 set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
 set(CPACK_STRIP_FILES ON)
 set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6widgets6, libportaudio2, libsndfile1, libasound2 | libasound2t64, libx11-6, liblilv-0-0")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6widgets6, libportaudio2, libsndfile1, libasound2 | libasound2t64, libx11-6, liblilv-0-0, hicolor-icon-theme")
 set(CPACK_RPM_PACKAGE_LICENSE "MIT")
 set(CPACK_RPM_PACKAGE_GROUP "Applications/Multimedia")
-set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtbase, portaudio, libsndfile, alsa-lib, libX11, lilv-libs")
-set(CPACK_RPM_PACKAGE_AUTOREQ OFF)
+set(CPACK_RPM_PACKAGE_REQUIRES "hicolor-icon-theme")  # the libraries are found by rpmbuild
+set(CPACK_RPM_PACKAGE_AUTOREQ ON)
+set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION /usr/share/icons /usr/share/icons/hicolor /usr/share/mime /usr/share/mime/packages /usr/share/metainfo)
+foreach(size 16x16 22x22 24x24 32x32 48x48 64x64 128x128 256x256 512x512 scalable)
+  list(APPEND CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION /usr/share/icons/hicolor/${size} /usr/share/icons/hicolor/${size}/apps /usr/share/icons/hicolor/${size}/mimetypes)
+endforeach()
 include(CPack)

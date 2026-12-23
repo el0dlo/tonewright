@@ -12,10 +12,26 @@
 #include <cmath>
 #include <set>
 
+// Settings are written only when the user changes one, and never half: another copy of the program may be reading them.
+static QString settingsFile(const char* name) {
+    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/tonewright/" + name;
+}
+static QJsonObject readSettings(const char* name) {
+    QFile f(settingsFile(name));
+    return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
+}
+static bool writeSettings(const char* name, const QJsonObject& o) {
+    QDir().mkpath(QFileInfo(settingsFile(name)).path());
+    QSaveFile f(settingsFile(name));
+    return f.open(QIODevice::WriteOnly) && f.write(QJsonDocument(o).toJson()) > 0 && f.commit();
+}
+
 Studio::Studio(QObject* parent) : QObject(parent) {
     resetMidiMap();
     loadMidiMap();
-    midiMapEdited();
+    claimPadNotes();
+    midiInputs = readSettings("midi-inputs.json");
+    for (auto i = midiInputs.begin(); i != midiInputs.end(); ++i) eng.useMidiSource(i.key().toStdString(), i.value().toBool());
     eng.onMidi = [this](int type, int ch, int num, int val) {
         QMetaObject::invokeMethod(this, [this, type, ch, num, val] { handleMidi(type, ch, num, val); }, Qt::QueuedConnection);
     };
@@ -894,12 +910,6 @@ void Studio::toggleRecord() {
 // ---------------------------------------------------------------------------------------
 // MIDI controller mapping
 // ---------------------------------------------------------------------------------------
-static QString midiMapPath() {
-    QString d = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/tonewright";
-    QDir().mkpath(d);
-    return d + "/controller.json";
-}
-
 // The six most useful parameters of each instrument, for the "smart control" knobs.
 static const char* const* smartIds(const std::string& type) {
     static const char* synth[] = {"cut", "res", "env", "a", "r", "det"};
@@ -974,9 +984,7 @@ void Studio::resetMidiMap() {
 }
 
 void Studio::loadMidiMap() {
-    QFile f(midiMapPath());
-    if (!f.open(QIODevice::ReadOnly)) return;
-    QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    QJsonObject root = readSettings("controller.json");
     QJsonArray arr = root["slots"].toArray();
     bool old = root["version"].toInt(1) < 2;  // files from before pad banks: keep learned signals, take the new pad defaults
     for (int i = 0; i < NSLOTS && i < arr.size(); i++) {
@@ -1004,13 +1012,22 @@ void Studio::saveMidiMap() {
         arr.append(o);
     }
     QJsonObject root; root["slots"] = arr; root["version"] = 2;
-    QFile f(midiMapPath());
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write(QJsonDocument(root).toJson());
+    if (!writeSettings("controller.json", root)) emit message("The controller layout could not be saved.");
+}
+
+void Studio::claimPadNotes() {
+    for (auto& row : eng.noteMapped) for (auto& b : row) b.store(false);
+    for (const MidiSlot& s : pads) if (s.type == 0) eng.noteMapped[s.ch & 15][s.num & 127].store(true);
+}
+
+void Studio::setMidiSource(const QString& name, bool on) {
+    eng.useMidiSource(name.toStdString(), on);
+    midiInputs[name] = on;
+    if (!writeSettings("midi-inputs.json", midiInputs)) emit message("The choice of MIDI inputs could not be saved.");
 }
 
 void Studio::midiMapEdited() {
-    for (auto& row : eng.noteMapped) for (auto& b : row) b.store(false);
-    for (const MidiSlot& s : pads) if (s.type == 0) eng.noteMapped[s.ch & 15][s.num & 127].store(true);
+    claimPadNotes();
     saveMidiMap();
     emit midiMapChanged();
 }

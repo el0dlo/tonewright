@@ -148,6 +148,7 @@ public:
     void handleMidi(int type, int ch, int num, int val);  // UI thread
     void setLearn(int slot);                              // -1 cancels
     void midiMapEdited();                                 // call after changing a slot
+    void setMidiSource(const QString& name, bool on);     // which keyboards and programs may play; remembered
     void resetMidiMap();
     int resolveTrack(int t);
     Param* slotParam(const MidiSlot& s);
@@ -186,6 +187,8 @@ private:
     void resetHistory();
     void loadMidiMap();
     void saveMidiMap();
+    void claimPadNotes();
+    QJsonObject midiInputs;  // by name: switched on or off by the user
     void runPad(MidiSlot& s, bool press, bool release, int vel);
     void runKnob(MidiSlot& s, float t);
 };

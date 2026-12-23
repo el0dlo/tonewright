@@ -38,6 +38,7 @@ Select a track; whatever you play uses that track's sound.
   are white keys and <kbd>W</kbd> <kbd>E</kbd> <kbd>T</kbd> <kbd>Y</kbd> <kbd>U</kbd> <kbd>O</kbd> <kbd>P</kbd> are black keys.
   <kbd>Z</kbd> and <kbd>X</kbd> move down and up an octave. Turn this off with **View → Musical Typing**.
 - **MIDI keyboard:** plug it in at any time and it connects by itself. Velocity, sustain pedal and pitch bend work.
+  Other programs that send MIDI stay silent until you tick them in **View → MIDI Inputs**.
 - **Mouse:** click the on-screen keys.
 
 ## Sounds and effects
@@ -96,6 +97,22 @@ different take for each part. Drums are added to one pattern instead; change thi
 | Place without snapping | Hold <kbd>Alt</kbd> while dragging |
 
 Right-click a region or a track header for more options, such as renaming and colours.
+
+### Dragging samples in
+
+Drag audio files from your file manager:
+
+- **onto the timeline**: a preview shows where they will land and how long they are. Over an audio track the first file
+  joins that track; other files get tracks of their own. Hold a file at the right edge to move further along.
+- **onto the Controls tab**: the file becomes an instrument you can play from the keyboard.
+- **anywhere else in the window**: a new track at the playhead.
+
+MIDI files and `.twproj` projects can be dropped too.
+
+### Length of the song
+
+The timeline starts with 64 bars. When a region, a recording or a file you are dragging reaches the end, it grows by
+10 seconds, as often as needed. There is no limit.
 
 ### Stretch and pitch
 
@@ -194,6 +211,18 @@ the notes, tempo and time signatures.
 
 From the command line: `tonewright --export-tracks song.twproj folder flac` and `tonewright --export-midi song.twproj song.mid`.
 
+## Let an AI assistant review your songs
+
+Assistants that support the Model Context Protocol (MCP) can read your songs. They can list your songs, read tracks, settings
+and notes, and measure loudness, peaks and frequency balance. They **cannot change anything**, and only see `.twproj` files in the folder you choose.
+
+**Help → Let an AI Assistant Review Your Songs…** shows the command to add to your assistant. With Claude Code, for example:
+
+    claude mcp add tonewright -- tonewright --mcp ~/Music
+
+Then ask something like “Review the mix of my latest song”. The assistant reads the last saved version, so save first.
+What it reads is sent to the assistant's provider. Outside plugins are not started, so their sound is not measured.
+
 ## Keyboard shortcuts
 
 | Key | Action | Key | Action |
@@ -212,8 +241,13 @@ From the command line: `tonewright --export-tracks song.twproj folder flac` and 
 works in other apps and restart Tonewright. On PipeWire systems, install `pipewire-alsa`. Also check that the
 track is not muted and that no other track is soloed.
 
-**My MIDI keyboard does nothing.** Its name should appear in the bottom-right corner. If not, try another cable
-or USB port, and run `cat /proc/asound/seq/clients` to see whether Linux detects it.
+**Notes play by themselves.** The bottom-right corner names every keyboard or program that can play. Untick the ones you
+do not want in **View → MIDI Inputs**. The computer keyboard also plays notes while the Tonewright window is active; turn
+that off with **View → Musical Typing**.
+
+**My MIDI keyboard does nothing.** Its name should appear in the bottom-right corner. If not, check that it is
+ticked in **View → MIDI Inputs**, try another cable or USB port, and run `cat /proc/asound/seq/clients` to see
+whether Linux detects it.
 
 **A pad or knob does the wrong thing.** Open the MIDI Controller window. *Last received* shows what the control
 sends; use **Learn** to assign it.

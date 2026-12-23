@@ -11,7 +11,7 @@
 #include <QWidget>
 
 class QLineEdit; class QLabel; class QSlider; class QToolButton; class QScrollArea; class QVBoxLayout; class QHBoxLayout;
-class QFrame; class QFormLayout; class QCheckBox; class QPushButton; class QTreeWidget; class QListWidget; class QComboBox; class QDoubleSpinBox; class QTabWidget; class QTimer;
+class QFrame; class QFormLayout; class QCheckBox; class QPushButton; class QTreeWidget; class QListWidget; class QComboBox; class QDoubleSpinBox; class QTabWidget; class QMimeData; class QTimer;
 
 namespace theme {
 const QColor bg("#16181d"), panel("#1f2229"), panel2("#272b34"), line("#343946"), text("#e6e8ee"),
@@ -87,6 +87,7 @@ private:
     QList<TrackHeader*> headers;
 };
 
+QStringList droppedAudio(const QMimeData* md);  // audio and MIDI files among what is being dragged
 class ArrangeView : public QAbstractScrollArea {
     Q_OBJECT
 public:
@@ -101,6 +102,7 @@ public:
     void splitSelected();
     void gainDialog();
     void crossfadeSelected();
+    double timelineEnd() const;  // beats; 64 bars at first, then 10 seconds more whenever the song reaches the end
 signals:
     void openEditor();
 protected:
@@ -114,8 +116,19 @@ protected:
     void contextMenuEvent(QContextMenuEvent*) override;
     void dragEnterEvent(QDragEnterEvent*) override;
     void dragMoveEvent(QDragMoveEvent*) override;
+    void dragLeaveEvent(QDragLeaveEvent*) override;
     void dropEvent(QDropEvent*) override;
 private:
+    // files being dragged over the timeline
+    struct Incoming { QString name; double seconds; bool midi; };
+    std::vector<Incoming> incoming;
+    QPoint dragAt; QTimer* edgeTimer = nullptr;
+    double hover = 0, shownEnd = 0;  // beats: where the files would end; how long the timeline is drawn
+    double dropBeat() const;
+    void hoverChanged();
+    void endHover();
+    void paintIncoming(QPainter& p);
+
     Studio* st;
     double ppb = 22, playhead = 0;
     enum Drag { None, Move, Resize, LoopExt, Seek, LoopRegion, Stretch, Point, FadeIn, FadeOut, Mark } drag = None;
@@ -244,6 +257,8 @@ class LoopBrowser : public QWidget {
     Q_OBJECT
 public:
     LoopBrowser(Studio* st, QWidget* parent = nullptr);
+protected:
+    void hideEvent(QHideEvent* e) override;
 private:
     Studio* st; QListWidget* list; QComboBox* filter; QComboBox* keyBox; QPushButton* previewBtn;
     void fill();
@@ -258,7 +273,8 @@ public:
     KeyboardWidget(Studio* st, QWidget* parent = nullptr);
     int octave = 4;  // octave of the 'A' key
     float velocity = 0.8f;
-    bool handleKey(int key, bool press);  // musical typing; returns true when consumed
+    bool handleKey(int key, bool press, quint32 scan = 0);  // musical typing; returns true when consumed
+    bool letGo(int key, quint32 scan);  // true if that key was sounding
     void releaseAll();
     QSize sizeHint() const override { return QSize(600, 92); }
 protected:
@@ -321,7 +337,10 @@ public:
 protected:
     bool eventFilter(QObject* o, QEvent* e) override;
     void closeEvent(QCloseEvent* e) override;
+    void dragEnterEvent(QDragEnterEvent* e) override;
+    void dropEvent(QDropEvent* e) override;
 private:
+    void reviewDialog();  // how to connect an AI assistant
     Studio* st;
     HeaderColumn* headers; ArrangeView* arrange; EditorPanel* editor; PluginPanel* plugins; LibraryPanel* library;
     MixerPanel* mixer; QToolButton* writeBtn;
@@ -342,6 +361,7 @@ private:
     bool saveProject(bool as);
     void addTrackKind(int kind);
     void exportMix();
+    void about();
     void exportTracks();
     void importMidiFile(const QString& path);
     void showTimeSigMenu(QWidget* at);

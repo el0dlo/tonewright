@@ -1,5 +1,8 @@
 // Tonewright Studio: a music studio for Linux.
+#include "selftest.h"
+#include "mcp.h"
 #include "ui.h"
+#include <QTemporaryDir>
 #include <QApplication>
 #include <QStyleFactory>
 #include <QTabWidget>
@@ -23,17 +26,19 @@ static const char* const USAGE =
     "  tonewright --export-tracks project.twproj folder [flac|ogg]  export each track as its own file\n"
     "  tonewright --export-midi project.twproj song.mid             export the notes\n"
     "  tonewright --check-plugin clap|vst3|lv2 file id              try an installed plugin\n"
+    "  tonewright --mcp [folder]                                    let an AI assistant read the songs in a folder (MCP)\n"
     "  tonewright --selftest                                        check that everything works\n";
 
 int main(int argc, char** argv) {
     if (argc >= 2 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-v"))) { puts("Tonewright Studio " TONEWRIGHT_VERSION); return 0; }
     if (argc >= 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) { fputs(USAGE, stdout); return 0; }
     {   // a mistyped option must not just open a window
-        static const char* const known[] = {"--render", "--scan-plugin", "--export-tracks", "--export-midi", "--check-plugin", "--screenshot", "--tab", "--demo", "--selftest", "--without-plugins"};
+        static const char* const known[] = {"--render", "--scan-plugin", "--export-tracks", "--export-midi", "--check-plugin", "--screenshot", "--tab", "--demo", "--selftest", "--without-plugins", "--mcp"};
         bool ok = argc < 2 || strncmp(argv[1], "--", 2);
         for (const char* k : known) ok |= argc >= 2 && !strcmp(argv[1], k);
         if (!ok) { fprintf(stderr, "Unknown option %s\n\n%s", argv[1], USAGE); return 2; }
     }
+    if (argc >= 2 && !strcmp(argv[1], "--mcp")) return mcpMain(argc, argv);
     // Headless render: tonewright --render <project.twproj|demo> <out.wav>
     if (argc >= 4 && !strcmp(argv[1], "--render")) {
         QCoreApplication app(argc, argv);
@@ -77,6 +82,9 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QApplication::setApplicationName("Tonewright Studio");
     QApplication::setDesktopFileName("tonewright");
+    QIcon icon;  // built in, so that it is there without installing the app and in every icon theme
+    for (int s : {16, 22, 24, 32, 48, 64, 128, 256}) icon.addFile(QString(":/icon/%1.png").arg(s), QSize(s, s));
+    QApplication::setWindowIcon(icon);
     QApplication::setStyle(QStyleFactory::create("Fusion"));
     app.setStyleSheet(theme::styleSheet());
 
@@ -99,6 +107,8 @@ int main(int argc, char** argv) {
     }
 
     snd_lib_error_set_handler(quietAlsa);  // PortAudio probes every ALSA PCM; keep stderr clean
+    std::unique_ptr<QTemporaryDir> own;
+    if (selftest) own = selfTestFolders();
     Studio st;
     if (shot.isEmpty() && !selftest) { st.eng.startAudio(); st.eng.startMidi(); }
     if (qEnvironmentVariableIsSet("TONEWRIGHT_DEBUG")) fprintf(stderr, "audio: %s\nmidi: %s\n", st.eng.audioStatus.c_str(), st.eng.midiStatus.c_str());

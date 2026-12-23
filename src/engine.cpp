@@ -1101,12 +1101,27 @@ bool Engine::exportStems(const std::string& dir, const std::string& ext, std::ve
 }
 
 // ---------------------------------------------------------------------------------------
-// ALSA sequencer MIDI input: connects itself to every hardware MIDI source, hot-plug aware.
+// ALSA sequencer MIDI input. Keyboards connect when they are plugged in, other programs only when the user says so.
 // ---------------------------------------------------------------------------------------
-std::vector<std::string> Engine::midiDevices() {
+std::vector<Engine::MidiSource> Engine::midiSources() {
     std::lock_guard<std::mutex> lk(midiMtx);
+    std::vector<MidiSource> out;
+    for (const MidiPort& p : midiPorts) {  // one entry for all ports of a device
+        auto same = std::find_if(out.begin(), out.end(), [&](const MidiSource& s) { return s.name == p.src.name; });
+        if (same == out.end()) out.push_back(p.src);
+        else { same->keyboard |= p.src.keyboard; same->on |= p.src.on; }
+    }
+    return out;
+}
+
+void Engine::useMidiSource(const std::string& name, bool on) {
+    { std::lock_guard<std::mutex> lk(midiMtx); midiChoice[name] = on; }
+    midiAsked.store(true);  // the MIDI thread connects or disconnects it
+}
+
+std::vector<std::string> Engine::midiDevices() {
     std::vector<std::string> out;
-    for (auto& d : midiSrc) out.push_back(d.second);
+    for (const MidiSource& s : midiSources()) if (s.on) out.push_back(s.name);
     return out;
 }
 
@@ -1119,78 +1134,140 @@ std::string Engine::midiSummary() {
     return s;
 }
 
+// Brings the list of sources up to date and connects what should be. Connections made or cut by hand, for example in a
+// patchbay, stay as they are unless the user has just `asked` for a change here.
+void Engine::scanMidi(bool asked) {
+    snd_seq_t* s = (snd_seq_t*)seq;
+    std::vector<MidiPort> before, now;
+    std::map<std::string, bool> choice;
+    { std::lock_guard<std::mutex> lk(midiMtx); before = midiPorts; choice = midiChoice; }
+    const int me = snd_seq_client_id(s);
+    std::set<std::pair<int, int>> linked;
+    snd_seq_query_subscribe_t* q; snd_seq_query_subscribe_alloca(&q);
+    snd_seq_addr_t in{(unsigned char)me, (unsigned char)midiPort};
+    snd_seq_query_subscribe_set_root(q, &in);
+    snd_seq_query_subscribe_set_type(q, SND_SEQ_QUERY_SUBS_WRITE);
+    for (int i = 0;; i++) {
+        snd_seq_query_subscribe_set_index(q, i);
+        if (snd_seq_query_port_subscribers(s, q) < 0) break;
+        const snd_seq_addr_t* a = snd_seq_query_subscribe_get_addr(q);
+        linked.insert({a->client, a->port});
+    }
+    snd_seq_client_info_t* ci; snd_seq_port_info_t* pi;
+    snd_seq_client_info_alloca(&ci); snd_seq_port_info_alloca(&pi);
+    snd_seq_client_info_set_client(ci, -1);
+    while (snd_seq_query_next_client(s, ci) >= 0) {
+        int c = snd_seq_client_info_get_client(ci);
+        if (c == me || c == SND_SEQ_CLIENT_SYSTEM) continue;
+        bool ours = snd_seq_client_info_get_pid(ci) == getpid();  // the self-test's private keyboard
+        snd_seq_port_info_set_client(pi, c); snd_seq_port_info_set_port(pi, -1);
+        while (snd_seq_query_next_port(s, pi) >= 0) {
+            unsigned cap = snd_seq_port_info_get_capability(pi);
+            if (!(cap & SND_SEQ_PORT_CAP_READ) || !(cap & SND_SEQ_PORT_CAP_SUBS_READ) || ((cap & SND_SEQ_PORT_CAP_NO_EXPORT) && !ours)) continue;
+            MidiPort p;
+            p.client = c; p.port = snd_seq_port_info_get_port(pi);
+            p.src.name = snd_seq_client_info_get_name(ci);
+            p.src.keyboard = snd_seq_port_info_get_type(pi) & SND_SEQ_PORT_TYPE_HARDWARE;  // USB, MIDI sockets and Bluetooth
+            bool seen = false, on = linked.count({p.client, p.port});
+            for (const MidiPort& b : before) seen |= b.client == p.client && b.port == p.port;
+            p.src.on = on;
+            if (!seen || asked) {
+                auto want = choice.find(p.src.name);
+                p.src.on = want != choice.end() ? want->second : p.src.keyboard || on;
+                if (p.src.on && !on) p.src.on = snd_seq_connect_from(s, midiPort, p.client, p.port) >= 0;
+                else if (!p.src.on && on) snd_seq_disconnect_from(s, midiPort, p.client, p.port);
+            }
+            now.push_back(p);
+        }
+    }
+    { std::lock_guard<std::mutex> lk(midiMtx); midiPorts = now; }
+    for (const MidiPort& b : before) {
+        bool still = !b.src.on;
+        for (const MidiPort& p : now) still |= p.client == b.client && p.src.on;
+        if (!still) releaseMidi(b.client);
+    }
+}
+
+// One message from a source; type, num and val as for onMidi.
+void Engine::midiMessage(int client, int type, int ch, int num, int val) {
+    Held& h = midiHeld[client];
+    if (type == 0) h.notes.insert({ch, num});
+    else if (type == 1) h.notes.erase({ch, num});
+    else if (type == 2 && num == 64) { if (val >= 64) h.pedals.insert(ch); else h.pedals.erase(ch); }
+    else if (type == 3) { if (val != 8192) h.bends.insert(ch); else h.bends.erase(ch); }
+    // note-offs always pass so a note can never hang when a mapping changes mid-press
+    if (type <= 1 && !noteMapped[ch][num].load() && (type == 1 || !midiLearn.load())) liveNote(num, val / 127.f, type == 0);
+    if (type == 2 && num == 64) liveControl(1, val >= 64 ? 1.f : 0.f);
+    if (onMidi) onMidi(type, ch, num, val);
+    else if (type == 3) liveControl(2, 2.f * (val - 8192) / 8192.f);
+}
+
+// Something was unplugged or switched off: lets go of the keys, pedal and pitch wheel it was holding.
+void Engine::releaseMidi(int client) {
+    auto it = midiHeld.find(client);
+    if (it == midiHeld.end()) return;
+    const Held h = it->second;
+    for (auto& n : h.notes) midiMessage(client, 1, n.first, n.second, 0);
+    for (int ch : h.pedals) midiMessage(client, 2, ch, 64, 0);
+    for (int ch : h.bends) midiMessage(client, 3, ch, 0, 8192);
+    midiHeld.erase(client);
+}
+
 void Engine::startMidi() {
     snd_seq_t* s = nullptr;
     if (snd_seq_open(&s, "default", SND_SEQ_OPEN_INPUT, SND_SEQ_NONBLOCK) < 0) { midiStatus = "MIDI unavailable"; return; }
     snd_seq_set_client_name(s, "Tonewright Studio");
-    int port = snd_seq_create_simple_port(s, "MIDI In", SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE,
+    midiPort = snd_seq_create_simple_port(s, "MIDI In", SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE,
                                           SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION);
-    if (port < 0) { snd_seq_close(s); midiStatus = "MIDI unavailable"; return; }
-    int me = snd_seq_client_id(s);
-    snd_seq_connect_from(s, port, SND_SEQ_CLIENT_SYSTEM, SND_SEQ_PORT_SYSTEM_ANNOUNCE);
-    // Connect one readable port of a client and remember the device name.
-    auto hook = [this, s, port, me](int client, int cport) {
-        if (client == me || client == SND_SEQ_CLIENT_SYSTEM) return;
-        snd_seq_port_info_t* pinfo; snd_seq_port_info_alloca(&pinfo);
-        if (snd_seq_get_any_port_info(s, client, cport, pinfo) < 0) return;
-        unsigned cap = snd_seq_port_info_get_capability(pinfo);
-        if (!(cap & SND_SEQ_PORT_CAP_READ) || !(cap & SND_SEQ_PORT_CAP_SUBS_READ) || (cap & SND_SEQ_PORT_CAP_NO_EXPORT)) return;
-        snd_seq_connect_from(s, port, client, cport);
-        snd_seq_client_info_t* ci; snd_seq_client_info_alloca(&ci);
-        if (snd_seq_get_any_client_info(s, client, ci) < 0) return;
-        std::string name = snd_seq_client_info_get_name(ci);
-        if (name == "Midi Through") return;
-        std::lock_guard<std::mutex> lk(midiMtx);
-        for (auto& d : midiSrc) if (d.first == client) return;
-        midiSrc.push_back({client, name});
-    };
-    snd_seq_client_info_t* ci; snd_seq_port_info_t* pinfo;
-    snd_seq_client_info_alloca(&ci); snd_seq_port_info_alloca(&pinfo);
-    snd_seq_client_info_set_client(ci, -1);
-    while (snd_seq_query_next_client(s, ci) >= 0) {
-        int c = snd_seq_client_info_get_client(ci);
-        snd_seq_port_info_set_client(pinfo, c); snd_seq_port_info_set_port(pinfo, -1);
-        while (snd_seq_query_next_port(s, pinfo) >= 0) hook(c, snd_seq_port_info_get_port(pinfo));
-    }
+    if (midiPort < 0) { snd_seq_close(s); midiStatus = "MIDI unavailable"; return; }
+    snd_seq_connect_from(s, midiPort, SND_SEQ_CLIENT_SYSTEM, SND_SEQ_PORT_SYSTEM_ANNOUNCE);  // tells what comes and goes
     seq = s;
+    scanMidi(true);
     midiOk = true;
     midiStatus = midiSummary();
     midiRun.store(true);
-    midiThread = std::thread([this, hook] {
+    midiThread = std::thread([this] {
         snd_seq_t* s = (snd_seq_t*)seq;
         int nfds = snd_seq_poll_descriptors_count(s, POLLIN);
         std::vector<pollfd> fds(nfds);
         while (midiRun.load()) {
+            if (midiAsked.exchange(false)) scanMidi(true);
             snd_seq_poll_descriptors(s, fds.data(), nfds, POLLIN);
             if (poll(fds.data(), nfds, 200) <= 0) continue;
             snd_seq_event_t* ev = nullptr;
             while (snd_seq_event_input(s, &ev) >= 0 && ev) {
+                const int from = ev->source.client;
                 switch (ev->type) {
                 case SND_SEQ_EVENT_NOTEON:
                 case SND_SEQ_EVENT_NOTEOFF: {
-                    int ch = ev->data.note.channel & 15, note = ev->data.note.note & 127, vel = ev->data.note.velocity;
-                    bool on = ev->type == SND_SEQ_EVENT_NOTEON && vel > 0;
-                    // note-offs always pass so a note can never hang when a mapping changes mid-press
-                    if (!noteMapped[ch][note].load() && (!on || !midiLearn.load())) liveNote(note, vel / 127.f, on);
-                    if (onMidi) onMidi(on ? 0 : 1, ch, note, on ? vel : 0);
+                    int vel = ev->type == SND_SEQ_EVENT_NOTEON ? ev->data.note.velocity & 127 : 0;
+                    midiMessage(from, vel > 0 ? 0 : 1, ev->data.note.channel & 15, ev->data.note.note & 127, vel);
                     break;
                 }
                 case SND_SEQ_EVENT_PITCHBEND:
-                    if (onMidi) onMidi(3, ev->data.control.channel & 15, 0, std::max(0, std::min(16383, ev->data.control.value + 8192)));
-                    else liveControl(2, 2.f * ev->data.control.value / 8192.f);
+                    midiMessage(from, 3, ev->data.control.channel & 15, 0, std::max(0, std::min(16383, ev->data.control.value + 8192)));
                     break;
                 case SND_SEQ_EVENT_CONTROLLER:
-                    if ((ev->data.control.param & 127) == 64) liveControl(1, ev->data.control.value >= 64 ? 1.f : 0.f);
-                    if (onMidi) onMidi(2, ev->data.control.channel & 15, ev->data.control.param & 127, ev->data.control.value & 127);
+                    midiMessage(from, 2, ev->data.control.channel & 15, ev->data.control.param & 127, ev->data.control.value & 127);
                     break;
-                case SND_SEQ_EVENT_PORT_START:
-                    hook(ev->data.addr.client, ev->data.addr.port);
-                    break;
+                case SND_SEQ_EVENT_PORT_EXIT:
                 case SND_SEQ_EVENT_CLIENT_EXIT: {
-                    std::lock_guard<std::mutex> lk(midiMtx);
-                    for (size_t i = 0; i < midiSrc.size();) if (midiSrc[i].first == ev->data.addr.client) midiSrc.erase(midiSrc.begin() + i); else i++;
+                    const int gone = ev->data.addr.client, port = ev->type == SND_SEQ_EVENT_PORT_EXIT ? ev->data.addr.port : -1;
+                    {
+                        std::lock_guard<std::mutex> lk(midiMtx);
+                        for (size_t i = 0; i < midiPorts.size();)
+                            if (midiPorts[i].client == gone && (port < 0 || midiPorts[i].port == port)) midiPorts.erase(midiPorts.begin() + (long)i); else i++;
+                    }
+                    releaseMidi(gone);
                     break;
                 }
+                case SND_SEQ_EVENT_PORT_START:
+                case SND_SEQ_EVENT_PORT_CHANGE:
+                case SND_SEQ_EVENT_CLIENT_CHANGE:
+                case SND_SEQ_EVENT_PORT_SUBSCRIBED:
+                case SND_SEQ_EVENT_PORT_UNSUBSCRIBED:
+                    scanMidi(false);
+                    break;
                 default: break;
                 }
             }
@@ -1202,4 +1279,6 @@ void Engine::stopMidi() {
     midiRun.store(false);
     if (midiThread.joinable()) midiThread.join();
     if (seq) { snd_seq_close((snd_seq_t*)seq); seq = nullptr; }
+    std::lock_guard<std::mutex> lk(midiMtx);
+    midiPorts.clear(); midiHeld.clear();
 }

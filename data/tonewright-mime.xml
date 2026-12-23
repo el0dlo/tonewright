@@ -2,7 +2,7 @@
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-tonewright-project">
     <comment>Tonewright Studio project</comment>
+    <icon name="application-x-tonewright-project"/>
     <glob pattern="*.twproj"/>
-    <icon name="tonewright"/>
   </mime-type>
 </mime-info>

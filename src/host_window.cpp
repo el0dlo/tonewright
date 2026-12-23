@@ -1,5 +1,9 @@
 #include "host.h"
 #include <QCoreApplication>
+#include <QGuiApplication>
+#include <QIcon>
+#include <QImage>
+#include <vector>
 #include <QSocketNotifier>
 #include <QTimer>
 #include <X11/Xatom.h>
@@ -52,6 +56,14 @@ HostWindow::HostWindow(const std::string& title, int w, int h) : d(new Impl{this
     XSetClassHint(dpy, d->win, &c);
     Atom type = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DIALOG", False);  // tiling window managers let it float
     XChangeProperty(dpy, d->win, XInternAtom(dpy, "_NET_WM_WINDOW_TYPE", False), XA_ATOM, 32, PropModeReplace, (unsigned char*)&type, 1);
+    std::vector<unsigned long> icon;  // the studio's, in the form X11 wants: width, height, pixels
+    for (int s : {16, 32, 48}) {
+        QImage i = QGuiApplication::windowIcon().pixmap(QSize(s, s), 1.0).toImage().convertToFormat(QImage::Format_ARGB32);
+        if (i.isNull()) continue;
+        icon.push_back((unsigned long)i.width()); icon.push_back((unsigned long)i.height());
+        for (int y = 0; y < i.height(); y++) for (int x = 0; x < i.width(); x++) icon.push_back(i.pixel(x, y));
+    }
+    if (!icon.empty()) XChangeProperty(dpy, d->win, XInternAtom(dpy, "_NET_WM_ICON", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char*)icon.data(), (int)icon.size());
     all().push_back(d.get());
     setTitle(title);
     XSync(dpy, False);

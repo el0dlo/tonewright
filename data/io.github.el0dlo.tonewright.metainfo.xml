@@ -35,6 +35,11 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.0" date="2026-12-23">
+      <description>
+        <p>Automation, a mixer with shared effects and sidechain, plugins in the CLAP, VST3 and LV2 formats, time-stretch and pitch change, takes, autosave with crash recovery, MIDI files, one file per track, dragging samples in with a preview, read-only access for AI assistants, and a new icon. Other programs can no longer play notes by themselves.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-23"/>
     <release version="0.4.1" date="2026-12-22"/>
   </releases>

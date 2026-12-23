@@ -13,6 +13,12 @@
 #include <QVBoxLayout>
 #include <cmath>
 
+// Shows or hides a field together with its label. (QFormLayout::setRowVisible exists only from Qt 6.4 on.)
+static void showRow(QFormLayout* form, QWidget* field, bool on) {
+    if (QWidget* label = form->labelForField(field)) label->setVisible(on);
+    field->setVisible(on);
+}
+
 // ---------------------------------------------------------------------------------------
 ControllerPanel::ControllerPanel(Studio* s, QWidget* parent) : QWidget(parent), st(s) {
     setFixedSize(806, 318);
@@ -335,16 +341,16 @@ void ControllerDialog::load() {
     invertChk->setChecked(s.invert);
 
     bool knobTarget = s.knob && a != "none" && a != "bend";
-    form->setRowVisible(trackBox, a == "note" || a == "chord" || a == "mute" || a == "solo" || a == "trackVol" || a == "trackPan");
-    form->setRowVisible(pitchBox, a == "note" || a == "auto");
-    form->setRowVisible(rootBox, a == "auto" || a == "chord");
-    form->setRowVisible(chordBox, a == "auto" || a == "chord");
-    form->setRowVisible(indexBox, a == "smart" || a == "bend");
-    form->setRowVisible(paramBox, a == "instParam");
-    form->setRowVisible(modeBox, a == "note" || a == "auto" || a == "chord" || a == "mute" || a == "solo");
-    form->setRowVisible(loSlider, knobTarget);
-    form->setRowVisible(hiSlider, knobTarget);
-    form->setRowVisible(invertChk, s.knob && a != "none");
+    showRow(form, trackBox, a == "note" || a == "chord" || a == "mute" || a == "solo" || a == "trackVol" || a == "trackPan");
+    showRow(form, pitchBox, a == "note" || a == "auto");
+    showRow(form, rootBox, a == "auto" || a == "chord");
+    showRow(form, chordBox, a == "auto" || a == "chord");
+    showRow(form, indexBox, a == "smart" || a == "bend");
+    showRow(form, paramBox, a == "instParam");
+    showRow(form, modeBox, a == "note" || a == "auto" || a == "chord" || a == "mute" || a == "solo");
+    showRow(form, loSlider, knobTarget);
+    showRow(form, hiSlider, knobTarget);
+    showRow(form, invertChk, s.knob && a != "none");
     loading = false;
 }
 

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="data/tonewright.svg" width="128" alt="Tonewright Studio icon">
+<img src="data/icons/hicolor/scalable/apps/tonewright.svg" width="128" alt="Tonewright Studio icon">
 
 # Tonewright Studio
 
@@ -30,7 +30,7 @@ packs to install.
 | 🎚️ **Sampler** | Load any WAV, FLAC, OGG or MP3 and play it across the keyboard, once or looped. |
 | 🎛️ **Effects** | EQ, compressor, reverb, tempo delay, chorus, amp drive, phaser, tremolo, auto filter, bitcrusher and limiter. |
 | 🔁 **Loops** | 61 original loops and melodies with preview and key selection. They arrive as notes you can edit. |
-| 🎙️ **Recording** | Record MIDI performances or your microphone, and import audio files by dragging them in. |
+| 🎙️ **Recording** | Record MIDI performances or your microphone, and drag samples straight into the timeline or onto an instrument. |
 | ✏️ **Editing** | Timeline with move, resize, loop, split and duplicate; piano roll with quantize; undo and redo. |
 | 🥁 **MIDI controllers** | Plug in and play, with velocity, sustain pedal and pitch bend. Assign 16 pads in two banks, eight knobs and a joystick with **Learn**. |
 | 🎶 **Smart pads** | Pads play drum hits on drum kits and chords or notes on everything else, or load a ready-made layout. |
@@ -38,6 +38,7 @@ packs to install.
 | 🎚️ **Mixer** | Shared effects, groups, sidechain compression and an EBU R 128 loudness meter. |
 | ⏱️ **Time and pitch** | Stretch or transpose recordings, let them follow the tempo, and change the time signature anywhere. |
 | 🔌 **Outside plugins** | Use instruments and effects in the CLAP, VST3 and LV2 formats. |
+| 🤖 **AI review** | An assistant that supports MCP can read your songs and comment on them. It can never change them. |
 | 🛟 **Safe work** | Autosave keeps unsaved work, even a take in progress, and offers it back after a crash. |
 | 💾 **Export** | WAV, FLAC or Ogg Vorbis, one file per track, or a MIDI file, also from the command line. |
 
@@ -73,9 +74,13 @@ Download the package for your distribution from the
 | Arch and derivatives | `sudo pacman -U ./tonewright-*.pkg.tar.zst` |
 | Debian / Ubuntu | `sudo apt install ./tonewright-*.deb` |
 | Fedora | `sudo dnf install ./tonewright-*.rpm` |
+| Any other (AppImage) | `chmod +x Tonewright_Studio-*.AppImage`, then double-click it |
 
 The release packages are for 64-bit Intel/AMD (x86_64), built on Ubuntu 24.04, current Fedora and current
-Arch. On an older or different distribution, build from source.
+Arch. On an older or different distribution, use the AppImage or build from source.
+
+To build the packages yourself, run `packaging/build-packages.sh` (needs Podman or Docker). They appear in `dist/`.
+On Arch, `packaging/arch/install-gui.sh` builds and installs the package and asks for your password in a window.
 
 ### Build from source
 

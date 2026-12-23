@@ -6,8 +6,10 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -22,8 +24,8 @@ struct AudioData {
     void buildPeaks();
 };
 std::shared_ptr<AudioData> loadAudio(const std::string& path, int sr, std::string* err = nullptr);
-sf_private_tag* openAudioFile(const std::string& path, int sr, std::string* err);  // for writing; format from the extension
-sf_private_tag* openStemFile(const std::string& path, int sr, std::string* err);
+SNDFILE* openAudioFile(const std::string& path, int sr, std::string* err);  // for writing; format from the extension
+SNDFILE* openStemFile(const std::string& path, int sr, std::string* err);
 bool useRustMedia();  // Rust export and import (src/media.cpp) are built in and not switched off
 std::shared_ptr<AudioData> convertAudio(const std::vector<float>& raw, size_t frames, int channels, int fileRate, int sr);
 bool writeAudio(const std::string& path, const std::vector<float>& L, const std::vector<float>& R, int sr,
@@ -201,7 +203,12 @@ public:
     std::function<void(int type, int ch, int num, int val)> onMidi;
     std::atomic<bool> midiLearn{false};      // while set, incoming notes are not played
     std::atomic<bool> noteMapped[16][128];   // notes claimed by a controller mapping (not played directly)
-    std::vector<std::string> midiDevices();  // connected hardware keyboards/controllers
+    // Everything that can send MIDI now. Keyboards connect by themselves. Other programs do not, because whatever they
+    // play would be heard on the selected track; the user can switch each of them on.
+    struct MidiSource { std::string name; bool keyboard = false, on = false; };
+    std::vector<MidiSource> midiSources();
+    void useMidiSource(const std::string& name, bool on);  // also counts for whenever it appears again
+    std::vector<std::string> midiDevices();                // names of those that are connected
     std::string midiSummary();
     void setTempo(double bpm);
     double songEnd();                                // beats
@@ -251,9 +258,18 @@ private:
     struct LiveEv { int pitch; float vel; bool on; int track; int kind; };  // kind 0 note, 1 sustain pedal, 2 pitch bend
     bool sustainDown = false;
     bool sustained[128] = {false};
-    std::mutex midiMtx;
-    std::vector<std::pair<int, std::string>> midiSrc;
+    struct MidiPort { int client = 0, port = 0; MidiSource src; };
+    std::mutex midiMtx;  // guards the next two
+    std::vector<MidiPort> midiPorts;
+    std::map<std::string, bool> midiChoice;  // what the user decided, by name
+    std::atomic<bool> midiAsked{false};      // the user decided something: look again
+    struct Held { std::set<std::pair<int, int>> notes; std::set<int> pedals, bends; };
+    std::map<int, Held> midiHeld;            // what each source is holding down; used by the MIDI thread only
+    int midiPort = -1;
     bool midiOk = false;
+    void scanMidi(bool asked);
+    void midiMessage(int client, int type, int ch, int num, int val);
+    void releaseMidi(int client);
     std::vector<LiveEv> liveQ;
     int64_t posFrame = 0;
     std::atomic<double> posBeatsA{0};

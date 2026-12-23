@@ -7,6 +7,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QDragEnterEvent>
+#include <QFile>
 #include <QFileInfo>
 #include <QInputDialog>
 #include <QMenu>
@@ -45,8 +46,16 @@ QRect ArrangeView::clipRect(int t, const Clip& c) const {
     return QRect(x0, RULER + t * TRACKH - verticalScrollBar()->value() + 3, std::max(4, x1 - x0), TRACKH - 7);
 }
 
+double ArrangeView::timelineEnd() const {
+    const Project& pr = st->eng.proj;
+    double end = pr.barStart(64), step = 10 * pr.tempo / 60, reach = std::max(st->eng.songEnd(), hover);
+    if (st->eng.playing.load()) reach = std::max(reach, playhead);  // recording goes on past the end
+    if (reach >= end - 1e-6) end += (std::floor((reach - end + 1e-6) / step) + 1) * step;
+    return end;
+}
+
 void ArrangeView::updateBars() {
-    double end = std::max(64.0 * 4, st->eng.songEnd() + 32 * 4);
+    double end = shownEnd = timelineEnd();
     horizontalScrollBar()->setRange(0, std::max(0, (int)(end * ppb) - viewport()->width()));
     horizontalScrollBar()->setPageStep(viewport()->width());
     horizontalScrollBar()->setSingleStep(40);
@@ -63,6 +72,7 @@ void ArrangeView::setPlayhead(double b) {
     if (std::fabs(b - playhead) < 1e-6) return;
     int oldX = beatToX(playhead);
     playhead = b;
+    if (b >= shownEnd && st->eng.playing.load()) updateBars();
     int x = beatToX(b);
     if (st->eng.playing.load() && drag == None && (x > viewport()->width() - 30 || x < 0)) {
         horizontalScrollBar()->setValue((int)(b * ppb) - 60);
@@ -204,6 +214,9 @@ void ArrangeView::paintEvent(QPaintEvent* ev) {
             p.setPen(Qt::white); p.drawText(r.adjusted(6, 2, 0, 0), Qt::AlignLeft | Qt::AlignTop, "Recording…");
         }
     }
+
+    if (int x = beatToX(shownEnd); x < W) p.fillRect(QRect(std::max(0, x), RULER, W, H), QColor(0, 0, 0, 90));  // past the end
+    if (!incoming.empty()) paintIncoming(p);
 
     // ruler
     p.fillRect(0, 0, W, RULER, theme::panel);
@@ -809,7 +822,7 @@ void ArrangeView::rulerMenu(const QPoint& at, double beat) {
     else emit st->message("Enter 1 to 32 beats, then 1, 2, 4, 8, 16 or 32. For example 11/8.");
 }
 
-static QStringList audioUrls(const QMimeData* md) {
+QStringList droppedAudio(const QMimeData* md) {
     QStringList out;
     static const QStringList exts{"wav", "flac", "ogg", "oga", "mp3", "aiff", "aif", "opus", "mid", "midi"};
     for (const QUrl& u : md->urls())
@@ -817,26 +830,95 @@ static QStringList audioUrls(const QMimeData* md) {
     return out;
 }
 
-void ArrangeView::dragEnterEvent(QDragEnterEvent* e) { if (!audioUrls(e->mimeData()).isEmpty()) e->acceptProposedAction(); }
-void ArrangeView::dragMoveEvent(QDragMoveEvent* e) { e->acceptProposedAction(); }
-void ArrangeView::dropEvent(QDropEvent* e) {
-    QStringList files = audioUrls(e->mimeData());
-    QPoint pos = e->position().toPoint();
-    double beat = std::max(0.0, std::round(xToBeat(pos.x())));
-    int t = trackAt(pos.y());
+double ArrangeView::dropBeat() const {
+    double snap = snapBeats();
+    return std::max(0.0, std::round(xToBeat(dragAt.x()) / snap) * snap);
+}
+
+void ArrangeView::hoverChanged() {
+    double longest = 0;
+    for (const Incoming& i : incoming) longest = std::max(longest, i.seconds);
+    hover = std::max(dropBeat() + longest * st->eng.proj.tempo / 60, xToBeat(viewport()->width()));
+    updateBars();
+    viewport()->update();
+}
+
+void ArrangeView::endHover() {
+    if (edgeTimer) edgeTimer->stop();
+    incoming.clear(); hover = 0;
+    updateBars();
+    viewport()->update();
+}
+
+void ArrangeView::paintIncoming(QPainter& p) {
+    int t = trackAt(dragAt.y()), row = st->trackCount();
+    Track* tr = st->track(t);
+    p.save();
+    QFont f = font(); f.setPointSizeF(8); f.setBold(true); p.setFont(f);
+    for (size_t i = 0; i < incoming.size() && i < 32; i++) {
+        int at = i == 0 && tr && tr->type == Track::Audio && !incoming[i].midi ? t : row++;  // the rest get tracks of their own
+        int x = beatToX(incoming[i].midi ? 0 : dropBeat()), w = std::max(24, (int)(incoming[i].seconds * st->eng.proj.tempo / 60 * ppb));
+        QRect r(x, RULER + at * TRACKH - verticalScrollBar()->value() + 3, w, TRACKH - 7);
+        p.fillRect(r, QColor(245, 165, 36, 70));
+        p.setPen(QPen(theme::accent, 1.5, Qt::DashLine)); p.setBrush(Qt::NoBrush); p.drawRect(r);
+        p.setPen(theme::text);
+        QString time = incoming[i].midi ? "MIDI" : QString("%1:%2").arg((int)incoming[i].seconds / 60).arg((int)incoming[i].seconds % 60, 2, 10, QChar('0'));
+        p.drawText(r.adjusted(6, 3, -4, 0), Qt::AlignLeft | Qt::AlignTop, incoming[i].name + "   " + time);
+    }
+    p.restore();
+}
+
+void ArrangeView::dragEnterEvent(QDragEnterEvent* e) {
+    QStringList files = droppedAudio(e->mimeData());
+    if (files.isEmpty()) return;  // the window may know what to do with it
     e->acceptProposedAction();
-    Studio* s = st;
-    QWidget* win = window();
-    QTimer::singleShot(0, s, [s, files, beat, t, win] {
+    incoming.clear();
+    for (const QString& f : files) {
+        QFileInfo i(f);
+        Incoming in{i.completeBaseName(), 0, i.suffix().toLower().startsWith("mid")};
+        if (!in.midi && incoming.size() < 32) {
+            SF_INFO info{};
+            if (SNDFILE* s = sf_open(QFile::encodeName(f).constData(), SFM_READ, &info)) { if (info.samplerate > 0) in.seconds = info.frames / (double)info.samplerate; sf_close(s); }
+        }
+        incoming.push_back(in);
+    }
+    dragAt = e->position().toPoint();
+    if (!edgeTimer) {
+        edgeTimer = new QTimer(this);
+        connect(edgeTimer, &QTimer::timeout, this, [this] {  // holding the files at the edge moves on, and makes the song longer
+            int W = viewport()->width(), by = dragAt.x() > W - 48 ? 24 : (dragAt.x() < 32 ? -24 : 0);
+            if (!by) return;
+            horizontalScrollBar()->setValue(horizontalScrollBar()->value() + by);
+            hoverChanged();
+        });
+    }
+    edgeTimer->start(40);
+    hoverChanged();
+}
+void ArrangeView::dragMoveEvent(QDragMoveEvent* e) { e->acceptProposedAction(); dragAt = e->position().toPoint(); hoverChanged(); }
+void ArrangeView::dragLeaveEvent(QDragLeaveEvent*) { endHover(); }
+void ArrangeView::dropEvent(QDropEvent* e) {
+    QStringList files = droppedAudio(e->mimeData());
+    dragAt = e->position().toPoint();
+    double beat = dropBeat();
+    int t = trackAt(dragAt.y());
+    e->acceptProposedAction();
+    endHover();
+    QTimer::singleShot(0, this, [this, files, beat, t] {  // not while the other program waits for its files to be taken
         int tt = t;
+        double before = shownEnd;
         for (const QString& f : files) {
             QString err, ext = QFileInfo(f).suffix().toLower();
             if (ext == "mid" || ext == "midi") {
-                if (!s->importMidi(f, &err)) QMessageBox::warning(win, "Import MIDI File", "Could not import " + f + ":\n" + err);
+                if (!st->importMidi(f, &err)) QMessageBox::warning(window(), "Import MIDI File", "Could not import " + f + ":\n" + err);
                 continue;
             }
-            if (!s->importAudio(f, tt, beat, &err)) QMessageBox::warning(win, "Import Audio", "Could not import " + f + ":\n" + err);
-            tt = -1;
+            if (!st->importAudio(f, tt, beat, &err)) QMessageBox::warning(window(), "Import Audio", "Could not import " + f + ":\n" + err);
+            else tt = -1;
+        }
+        if (shownEnd > before + 1e-6) {
+            int s = (int)(shownEnd * 60 / st->eng.proj.tempo);
+            emit st->message(QString("The timeline is now %1:%2 long.").arg(s / 60).arg(s % 60, 2, 10, QChar('0')));
         }
     });
 }

@@ -3,7 +3,7 @@
 #   flatpak build-bundle repo tonewright.flatpak io.github.el0dlo.tonewright
 app-id: io.github.el0dlo.tonewright
 runtime: org.kde.Platform
-runtime-version: '6.9'
+runtime-version: '6.11'
 sdk: org.kde.Sdk
 sdk-extensions: [org.freedesktop.Sdk.Extension.rust-stable]
 command: tonewright
@@ -24,7 +24,7 @@ add-extensions:
   # plugins from Flathub, for example org.freedesktop.LinuxAudio.Plugins.LSP
   org.freedesktop.LinuxAudio.Plugins:
     directory: extensions/Plugins
-    version: '24.08'
+    version: '25.08'
     add-ld-path: lib
     merge-dirs: clap;lv2;vst3
     subdirectories: true
@@ -72,5 +72,8 @@ modules:
     config-opts: [-DCMAKE_BUILD_TYPE=Release, -DTONEWRIGHT_TESTS=OFF]
     build-options:
       append-path: /usr/lib/sdk/rust-stable/bin
+    post-install:  # only files that start with the app's id are visible outside of the Flatpak
+      - for f in ${FLATPAK_DEST}/share/icons/hicolor/*/mimetypes/application-x-tonewright-project.*; do mv "$f" "$(dirname "$f")/${FLATPAK_ID}.project.${f##*.}"; done
+      - sed -i "s/icon name=\"[^\"]*\"/icon name=\"${FLATPAK_ID}.project\"/" ${FLATPAK_DEST}/share/mime/packages/tonewright.xml
     sources:
       - {type: dir, path: ../.., skip: [build, dist, .git, rust/target]}

@@ -3,6 +3,10 @@
 #include <QActionGroup>
 #include <QCheckBox>
 #include <QDir>
+#include <QUrl>
+#include <QMimeData>
+#include <QDragEnterEvent>
+#include <QClipboard>
 #include <QInputDialog>
 #include <QListWidget>
 #include <QPushButton>
@@ -47,11 +51,18 @@ protected:
         bar(2, l); bar(9, r);
     }
 };
+// A menu entry with a shortcut. (QMenu::addAction can do this only from Qt 6.3 on.)
+template <class Receiver, class Slot> QAction* addShortcut(QMenu* m, const QString& text, const QKeySequence& key, Receiver* r, Slot slot) {
+    QAction* a = m->addAction(text);
+    a->setShortcut(key);
+    QObject::connect(a, &QAction::triggered, r, slot);
+    return a;
+}
 }  // namespace
 
 MainWindow::MainWindow(Studio* s) : st(s) {
+    setAcceptDrops(true);
     resize(1480, 900);
-    setWindowIcon(QIcon::fromTheme("tonewright"));
     auto* central = new QWidget;
     auto* v = new QVBoxLayout(central); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(0);
     v->addWidget(buildTransport());
@@ -119,7 +130,10 @@ QWidget* MainWindow::buildTransport() {
     auto* midiBtn = new QToolButton; midiBtn->setText("MIDI Controller"); midiBtn->setFocusPolicy(Qt::NoFocus);
     midiBtn->setToolTip("Assign the pads and knobs of your MIDI keyboard");
     connect(midiBtn, &QToolButton::clicked, this, &MainWindow::showController);
-    h->addWidget(libBtn); h->addWidget(keyBtn); h->addWidget(midiBtn); h->addStretch(1);
+    auto* logo = new QToolButton; logo->setIcon(QApplication::windowIcon()); logo->setIconSize(QSize(32, 32)); logo->setFixedSize(38, 38);
+    logo->setFocusPolicy(Qt::NoFocus); logo->setToolTip("About Tonewright Studio"); logo->setStyleSheet("QToolButton{border:none;background:transparent;padding:0;}");
+    connect(logo, &QToolButton::clicked, this, &MainWindow::about);
+    h->addWidget(logo); h->addWidget(libBtn); h->addWidget(keyBtn); h->addWidget(midiBtn); h->addStretch(1);
 
     auto* rew = mk("rewind", "Go to start (Return)", false);
     playBtn = mk("play", "Play / Stop (Space)", true);
@@ -162,25 +176,25 @@ QWidget* MainWindow::buildTransport() {
 
 void MainWindow::buildMenus() {
     QMenu* f = menuBar()->addMenu("&File");
-    f->addAction("New Project", QKeySequence::New, this, [this] { if (maybeSave()) st->newProject(); });
+    addShortcut(f, "New Project", QKeySequence::New, this, [this] { if (maybeSave()) st->newProject(); });
     f->addAction("New from Demo Song", this, [this] { if (maybeSave()) st->newProject(true); });
-    f->addAction("Open…", QKeySequence::Open, this, [this] {
+    addShortcut(f, "Open…", QKeySequence::Open, this, [this] {
         if (!maybeSave()) return;
         QString p = QFileDialog::getOpenFileName(this, "Open Project", QStandardPaths::writableLocation(QStandardPaths::MusicLocation), "Projects and MIDI files (*.twproj *.mid *.midi);;Tonewright projects (*.twproj)");
         if (!p.isEmpty()) { st->hosts.disabled = false; openPath(p); }
     });
     f->addSeparator();
-    f->addAction("Save", QKeySequence::Save, this, [this] { saveProject(false); });
-    f->addAction("Save As…", QKeySequence::SaveAs, this, [this] { saveProject(true); });
+    addShortcut(f, "Save", QKeySequence::Save, this, [this] { saveProject(false); });
+    addShortcut(f, "Save As…", QKeySequence::SaveAs, this, [this] { saveProject(true); });
     f->addSeparator();
-    f->addAction("Import Audio File…", QKeySequence("Ctrl+I"), this, &MainWindow::importAudio);
-    f->addAction("Import MIDI File…", QKeySequence("Ctrl+Shift+I"), this, [this] {
+    addShortcut(f, "Import Audio File…", QKeySequence("Ctrl+I"), this, &MainWindow::importAudio);
+    addShortcut(f, "Import MIDI File…", QKeySequence("Ctrl+Shift+I"), this, [this] {
         QString p = QFileDialog::getOpenFileName(this, "Import MIDI File", QStandardPaths::writableLocation(QStandardPaths::MusicLocation), "MIDI files (*.mid *.midi *.rmi *.kar)");
         if (!p.isEmpty()) importMidiFile(p);
     });
     f->addSeparator();
-    f->addAction("Export Song to Audio File…", QKeySequence("Ctrl+E"), this, &MainWindow::exportMix);
-    f->addAction("Export Each Track as Its Own File…", QKeySequence("Ctrl+Shift+E"), this, &MainWindow::exportTracks);
+    addShortcut(f, "Export Song to Audio File…", QKeySequence("Ctrl+E"), this, &MainWindow::exportMix);
+    addShortcut(f, "Export Each Track as Its Own File…", QKeySequence("Ctrl+Shift+E"), this, &MainWindow::exportTracks);
     f->addAction("Export MIDI File…", this, [this] {
         QString base = st->filePath.isEmpty() ? "Untitled" : QFileInfo(st->filePath).completeBaseName(), err;
         QString p = QFileDialog::getSaveFileName(this, "Export MIDI File", QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/" + base + ".mid", "MIDI files (*.mid)");
@@ -190,36 +204,36 @@ void MainWindow::buildMenus() {
         else QMessageBox::warning(this, "Export MIDI File", err);
     });
     f->addSeparator();
-    f->addAction("Quit", QKeySequence::Quit, this, &QWidget::close);
+    addShortcut(f, "Quit", QKeySequence::Quit, this, &QWidget::close);
 
     QMenu* e = menuBar()->addMenu("&Edit");
-    undoAct = e->addAction("Undo", QKeySequence::Undo, this, [this] { st->undo(); });
-    redoAct = e->addAction("Redo", QKeySequence("Ctrl+Shift+Z"), this, [this] { st->redo(); });
+    undoAct = addShortcut(e, "Undo", QKeySequence::Undo, this, [this] { st->undo(); });
+    redoAct = addShortcut(e, "Redo", QKeySequence("Ctrl+Shift+Z"), this, [this] { st->redo(); });
     e->addSeparator();
     auto del = [this] { if (editor->roll->hasFocus() && editor->roll->hasSelection()) editor->roll->deleteSelected(); else arrange->deleteSelected(); };
     QAction* delAct = e->addAction("Delete", this, del);
     delAct->setShortcuts({QKeySequence(Qt::Key_Delete), QKeySequence(Qt::Key_Backspace)});
-    e->addAction("Duplicate Region", QKeySequence("Ctrl+D"), this, [this] { arrange->duplicateSelected(); });
-    e->addAction("Split Region at Playhead", QKeySequence("Ctrl+T"), this, [this] { arrange->splitSelected(); });
-    e->addAction("Region Gain and Fades…", QKeySequence("Ctrl+G"), this, [this] { arrange->gainDialog(); });
-    e->addAction("Crossfade Region with Neighbours", QKeySequence("Ctrl+Shift+F"), this, [this] { arrange->crossfadeSelected(); });
-    e->addAction("Select All Notes", QKeySequence::SelectAll, this, [this] { tabs->setCurrentWidget(editor); editor->roll->setFocus(); editor->roll->selectAll(); });
-    e->addAction("Quantize Notes", QKeySequence("Q"), this, [this] { editor->roll->quantize(); });
+    addShortcut(e, "Duplicate Region", QKeySequence("Ctrl+D"), this, [this] { arrange->duplicateSelected(); });
+    addShortcut(e, "Split Region at Playhead", QKeySequence("Ctrl+T"), this, [this] { arrange->splitSelected(); });
+    addShortcut(e, "Region Gain and Fades…", QKeySequence("Ctrl+G"), this, [this] { arrange->gainDialog(); });
+    addShortcut(e, "Crossfade Region with Neighbours", QKeySequence("Ctrl+Shift+F"), this, [this] { arrange->crossfadeSelected(); });
+    addShortcut(e, "Select All Notes", QKeySequence::SelectAll, this, [this] { tabs->setCurrentWidget(editor); editor->roll->setFocus(); editor->roll->selectAll(); });
+    addShortcut(e, "Quantize Notes", QKeySequence("Q"), this, [this] { editor->roll->quantize(); });
 
     QMenu* t = menuBar()->addMenu("&Track");
-    t->addAction("New Software Instrument Track", QKeySequence("Ctrl+Alt+S"), this, [this] { addTrackKind(0); });
-    t->addAction("New Drum Kit Track", QKeySequence("Ctrl+Alt+D"), this, [this] { addTrackKind(1); });
-    t->addAction("New Audio Track", QKeySequence("Ctrl+Alt+A"), this, [this] { addTrackKind(2); });
-    t->addAction("New Shared Effect", QKeySequence("Ctrl+Alt+E"), this, [this] { addTrackKind(3); });
+    addShortcut(t, "New Software Instrument Track", QKeySequence("Ctrl+Alt+S"), this, [this] { addTrackKind(0); });
+    addShortcut(t, "New Drum Kit Track", QKeySequence("Ctrl+Alt+D"), this, [this] { addTrackKind(1); });
+    addShortcut(t, "New Audio Track", QKeySequence("Ctrl+Alt+A"), this, [this] { addTrackKind(2); });
+    addShortcut(t, "New Shared Effect", QKeySequence("Ctrl+Alt+E"), this, [this] { addTrackKind(3); });
     t->addSeparator();
-    t->addAction("Delete Selected Track", QKeySequence("Ctrl+Backspace"), this, [this] { st->deleteTrack(st->selTrack()); });
+    addShortcut(t, "Delete Selected Track", QKeySequence("Ctrl+Backspace"), this, [this] { st->deleteTrack(st->selTrack()); });
 
     QMenu* tr = menuBar()->addMenu("T&ransport");
-    tr->addAction("Play / Stop", QKeySequence(Qt::Key_Space), this, [this] { st->togglePlay(); });
-    tr->addAction("Record", QKeySequence("R"), this, [this] { st->toggleRecord(); });
-    tr->addAction("Go to Start", QKeySequence(Qt::Key_Return), this, [this] { st->eng.seek(0); });
-    tr->addAction("Cycle On/Off", QKeySequence("C"), this, [this] { { auto lk = st->lock(); st->eng.proj.loopOn = !st->eng.proj.loopOn; } syncTransport(); arrange->viewport()->update(); });
-    tr->addAction("Metronome On/Off", QKeySequence("M"), this, [this] { st->eng.proj.metronome = !st->eng.proj.metronome; syncTransport(); });
+    addShortcut(tr, "Play / Stop", QKeySequence(Qt::Key_Space), this, [this] { st->togglePlay(); });
+    addShortcut(tr, "Record", QKeySequence("R"), this, [this] { st->toggleRecord(); });
+    addShortcut(tr, "Go to Start", QKeySequence(Qt::Key_Return), this, [this] { st->eng.seek(0); });
+    addShortcut(tr, "Cycle On/Off", QKeySequence("C"), this, [this] { { auto lk = st->lock(); st->eng.proj.loopOn = !st->eng.proj.loopOn; } syncTransport(); arrange->viewport()->update(); });
+    addShortcut(tr, "Metronome On/Off", QKeySequence("M"), this, [this] { st->eng.proj.metronome = !st->eng.proj.metronome; syncTransport(); });
     tr->addSeparator();
     auto choices = [&](const QString& title, const QStringList& names, QList<QAction*>& acts, auto set) {
         QMenu* m = tr->addMenu(title);
@@ -233,23 +247,37 @@ void MainWindow::buildMenus() {
     choices("Recording in a Cycle", {"New take each time round (drums: add to the pattern)", "New take each time round, drums too", "Always add to what is there"},
             takeActs, [](Project& p, int i) { p.cycleTakes = i; });
 
-    punchAct = tr->addAction("Punch: Record Only Inside the Cycle Range", QKeySequence("Ctrl+Shift+P"), this, [this] {
+    punchAct = addShortcut(tr, "Punch: Record Only Inside the Cycle Range", QKeySequence("Ctrl+Shift+P"), this, [this] {
         { auto lk = st->lock(); st->eng.proj.punch = !st->eng.proj.punch; }
         st->commit(); syncTransport(); arrange->viewport()->update();
         if (st->eng.proj.punch) statusBar()->showMessage("Drag in the top strip of the ruler to choose the part to record again. The song starts a little earlier.", 9000);
     });
     punchAct->setCheckable(true);
     tr->addSeparator();
-    tr->addAction("Add Marker at Playhead", QKeySequence("Shift+M"), this, [this] { st->addMarker(st->eng.posBeats(), QString()); });
-    tr->addAction("Go to Next Marker", QKeySequence("."), this, [this] { st->toMarker(1); });
-    tr->addAction("Go to Previous Marker", QKeySequence(","), this, [this] { st->toMarker(-1); });
+    addShortcut(tr, "Add Marker at Playhead", QKeySequence("Shift+M"), this, [this] { st->addMarker(st->eng.posBeats(), QString()); });
+    addShortcut(tr, "Go to Next Marker", QKeySequence("."), this, [this] { st->toMarker(1); });
+    addShortcut(tr, "Go to Previous Marker", QKeySequence(","), this, [this] { st->toMarker(-1); });
 
     QMenu* vw = menuBar()->addMenu("&View");
-    vw->addAction("Controls", QKeySequence("B"), this, [this] { tabs->setCurrentWidget(plugins); });
-    vw->addAction("Editor", QKeySequence("N"), this, [this] { tabs->setCurrentWidget(editor); });
-    vw->addAction("Loops", QKeySequence("V"), this, [this] { tabs->setCurrentWidget(loopBrowser); });
-    vw->addAction("Mixer", QKeySequence("Ctrl+Alt+M"), this, [this] { tabs->setCurrentWidget(mixer); });
-    vw->addAction("MIDI Controller…", QKeySequence("Ctrl+M"), this, &MainWindow::showController);
+    addShortcut(vw, "Controls", QKeySequence("B"), this, [this] { tabs->setCurrentWidget(plugins); });
+    addShortcut(vw, "Editor", QKeySequence("N"), this, [this] { tabs->setCurrentWidget(editor); });
+    addShortcut(vw, "Loops", QKeySequence("V"), this, [this] { tabs->setCurrentWidget(loopBrowser); });
+    addShortcut(vw, "Mixer", QKeySequence("Ctrl+Alt+M"), this, [this] { tabs->setCurrentWidget(mixer); });
+    addShortcut(vw, "MIDI Controller…", QKeySequence("Ctrl+M"), this, &MainWindow::showController);
+    QMenu* in = vw->addMenu("MIDI Inputs");
+    auto fill = [this, in] {
+        in->clear();
+        auto sources = st->eng.midiSources();
+        for (const Engine::MidiSource& s : sources) {
+            QString name = QString::fromStdString(s.name);
+            QAction* a = in->addAction(QString(name).replace("&", "&&") + (s.keyboard ? "" : "  (software)"));
+            a->setCheckable(true); a->setChecked(s.on);
+            connect(a, &QAction::toggled, this, [this, name](bool on) { st->setMidiSource(name, on); });
+        }
+        if (sources.empty()) in->addAction("Nothing that sends MIDI is connected")->setEnabled(false);
+    };
+    connect(in, &QMenu::aboutToShow, this, fill);
+    fill();
     vw->addSeparator();
     typingAct = vw->addAction("Musical Typing (play with the computer keyboard)");
     typingAct->setCheckable(true); typingAct->setChecked(true);
@@ -268,11 +296,71 @@ void MainWindow::buildMenus() {
             "<b>Share</b>: File → Export Song to Audio File writes WAV, FLAC or OGG. You can also export each track as its own file, or a MIDI file.<br><br>"
             "<b>Safe</b>: unsaved work is kept every few seconds. After a crash the app offers to bring it back.");
     });
-    hp->addAction("About", this, [this] {
-        QMessageBox::about(this, "About Tonewright Studio",
-            "<b>Tonewright Studio " TONEWRIGHT_VERSION "</b><br>A music studio for Linux: software instruments, effects, MIDI and audio recording.<br><br>"
-            "The built-in instruments make their sound in real time; no samples are bundled. Plugins in the CLAP, VST3 and LV2 formats can be added.");
+    hp->addAction("Let an AI Assistant Review Your Songs…", this, &MainWindow::reviewDialog);
+    hp->addAction("About", this, &MainWindow::about);
+}
+
+// Files dropped anywhere but on the timeline: projects open, samples go to the sampler or to a new track at the playhead.
+static QString droppedProject(const QMimeData* md) {
+    for (const QUrl& u : md->urls()) if (u.isLocalFile() && u.toLocalFile().endsWith(".twproj", Qt::CaseInsensitive)) return u.toLocalFile();
+    return QString();
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent* e) {
+    if (!droppedProject(e->mimeData()).isEmpty() || !droppedAudio(e->mimeData()).isEmpty()) e->acceptProposedAction();
+}
+
+void MainWindow::dropEvent(QDropEvent* e) {
+    QString project = droppedProject(e->mimeData());
+    QStringList files = droppedAudio(e->mimeData());
+    bool onControls = plugins->isVisible() && plugins->rect().contains(plugins->mapFrom(this, e->position().toPoint()));
+    e->acceptProposedAction();
+    QTimer::singleShot(0, this, [this, project, files, onControls] {
+        if (!project.isEmpty()) { if (maybeSave()) openPath(project); return; }
+        QString err;
+        double beat = std::floor(st->eng.posBeats());
+        for (const QString& f : files) {
+            QString kind = QFileInfo(f).suffix().toLower();
+            if (kind == "mid" || kind == "midi") { importMidiFile(f); continue; }
+            bool ok;
+            if (onControls) {  // play it from the keyboard
+                Track* t = st->curTrack();
+                if (!t || !t->inst || t->inst->type != "sampler" || files.size() > 1) st->selectTrack(st->addTrack(Track::Midi, "Sampler", QFileInfo(f).completeBaseName()));
+                ok = st->loadSample(st->selTrack(), f, &err);
+                if (ok) statusBar()->showMessage("Play “" + QFileInfo(f).completeBaseName() + "” with the keyboard.", 8000);
+            } else ok = st->importAudio(f, -1, beat, &err);
+            if (!ok) QMessageBox::warning(this, "Import Audio", "Could not import " + f + ":\n" + err);
+        }
     });
+}
+
+void MainWindow::reviewDialog() {
+    QString folder = st->filePath.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::MusicLocation) : QFileInfo(st->filePath).absolutePath();
+    QString quoted = folder; quoted.replace("'", "'\\''");
+    QString program = qEnvironmentVariable("APPIMAGE", QCoreApplication::applicationFilePath());
+    if (program == "/usr/bin/tonewright") program = "tonewright";
+    if (qEnvironmentVariableIsSet("FLATPAK_ID")) program = "flatpak run io.github.el0dlo.tonewright"; else if (program.contains(' ')) program = "'" + program + "'";
+    QString command = program + " --mcp '" + quoted + "'";
+    QDialog d(this);
+    d.setWindowTitle("Let an AI Assistant Review Your Songs");
+    auto* v = new QVBoxLayout(&d);
+    auto* text = new QLabel("AI assistants that support MCP can read your songs and tell you about the arrangement, the notes and the mix.<br><br>"
+        "They can <b>only read</b>: nothing in your songs can be changed. They see the saved songs in the folder below, and what they read is sent to the assistant's provider.<br><br>"
+        "Add this command to your assistant as an MCP server:");
+    text->setWordWrap(true);
+    auto* line = new QLineEdit(command); line->setReadOnly(true); line->setMinimumWidth(520); line->setCursorPosition(0);
+    auto* row = new QHBoxLayout; auto* copy = new QPushButton("Copy"); auto* close = new QPushButton("Close"); close->setDefault(true);
+    row->addWidget(copy); row->addStretch(); row->addWidget(close);
+    v->addWidget(text); v->addWidget(line); v->addLayout(row);
+    connect(copy, &QPushButton::clicked, &d, [command, copy] { QApplication::clipboard()->setText(command); copy->setText("Copied"); });
+    connect(close, &QPushButton::clicked, &d, &QDialog::accept);
+    d.exec();
+}
+
+void MainWindow::about() {
+    QMessageBox::about(this, "About Tonewright Studio",
+        "<b>Tonewright Studio " TONEWRIGHT_VERSION "</b><br>A music studio for Linux: software instruments, effects, MIDI and audio recording.<br><br>"
+        "The built-in instruments make their sound in real time; no samples are bundled. Plugins in the CLAP, VST3 and LV2 formats can be added.");
 }
 
 void MainWindow::updateTitle() {
@@ -335,6 +423,8 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
     if (e->type() != QEvent::KeyPress && e->type() != QEvent::KeyRelease) return false;
     auto* ke = static_cast<QKeyEvent*>(e);
     bool press = e->type() == QEvent::KeyPress;
+    // letting go always counts, whatever else is held or has the focus by now; the note would never end otherwise
+    if (!press && !ke->isAutoRepeat() && keyboard->letGo(ke->key(), ke->nativeScanCode())) return true;
     if (!typingAct->isChecked() || QApplication::activeModalWidget() || QApplication::activePopupWidget() || !isActiveWindow()) return false;
     if (ke->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) return false;
     QWidget* fw = QApplication::focusWidget();
@@ -343,7 +433,7 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
         static const QString keys = "AWSEDFTGYHUJKOLP;ZX";
         return ke->key() < 0x100 && keys.contains(QChar(ke->key()));
     }
-    return keyboard->handleKey(ke->key(), press);
+    return keyboard->handleKey(ke->key(), press, ke->nativeScanCode());
 }
 
 void MainWindow::addTrackKind(int kind) {

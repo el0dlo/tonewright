@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a4052"/><stop offset="1" stop-color="#191c23"/></linearGradient>
+    <linearGradient id="bar" gradientUnits="userSpaceOnUse" x1="0" y1="48" x2="0" y2="104"><stop offset="0" stop-color="#ffc861"/><stop offset="1" stop-color="#f28f16"/></linearGradient>
+  </defs>
+  <path d="M30 6h46l30 30v76a10 10 0 0 1-10 10H30a10 10 0 0 1-10-10V16A10 10 0 0 1 30 6z" fill="url(#tile)" stroke="#ffffff" stroke-opacity=".16" stroke-width="2"/>
+  <path d="M76 6l30 30H84a8 8 0 0 1-8-8z" fill="#5b647c"/>
+  <g transform="translate(24.6 37) scale(.6)" fill="url(#bar)"><rect x="18" y="48" width="12" height="32" rx="6"/><rect x="38" y="31" width="12" height="66" rx="6"/><rect x="58" y="18" width="12" height="92" rx="6"/><rect x="78" y="39" width="12" height="50" rx="6"/><rect x="98" y="51" width="12" height="26" rx="6"/></g>
+</svg>

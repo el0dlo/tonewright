@@ -1,0 +1,12 @@
+<RCC>
+  <qresource prefix="/icon">
+    <file alias="16.png">hicolor/16x16/apps/tonewright.png</file>
+    <file alias="22.png">hicolor/22x22/apps/tonewright.png</file>
+    <file alias="24.png">hicolor/24x24/apps/tonewright.png</file>
+    <file alias="32.png">hicolor/32x32/apps/tonewright.png</file>
+    <file alias="48.png">hicolor/48x48/apps/tonewright.png</file>
+    <file alias="64.png">hicolor/64x64/apps/tonewright.png</file>
+    <file alias="128.png">hicolor/128x128/apps/tonewright.png</file>
+    <file alias="256.png">hicolor/256x256/apps/tonewright.png</file>
+  </qresource>
+</RCC>

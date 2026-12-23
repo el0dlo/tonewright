@@ -1,8 +1,24 @@
 // Self-test of autosave, count-in, MIDI files and exporting tracks (and more below).
+#include "mcp.h"
 #include "midifile.h"
 #include "selftest.h"
 #include <QApplication>
 #include <QDir>
+#include <QPushButton>
+#include <QListWidget>
+#include <QKeyEvent>
+#include <QDoubleSpinBox>
+#include <QDateTime>
+#include <QStandardPaths>
+#include <QMenu>
+#include <QDirIterator>
+#include <QUrl>
+#include <QScrollBar>
+#include <QMimeData>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QFileInfo>
+#include <QDropEvent>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QMouseEvent>
@@ -789,11 +805,16 @@ void checkRegions(MainWindow& win, Studio& st);
 void checkPunch(MainWindow& win, Studio& st);
 void checkMarkers(MainWindow& win, Studio& st);
 void checkNewEffects();
+void checkDrop(MainWindow& win, Studio& st);
+void checkMcp();
+void checkKeyboards(MainWindow& win, Studio& st);
+void checkSilence(MainWindow& win, Studio& st);
 
 void checkFeatures(MainWindow& win, Studio& st) {
     // TONEWRIGHT_SELFTEST_PART=<name> runs one of these alone, so they can run side by side
     const QByteArray only = qgetenv("TONEWRIGHT_SELFTEST_PART");
-    auto part = [&](const char* name, auto run) { if (only.isEmpty() || only == "features" || only == name) run(); };
+    int ran = 0;
+    auto part = [&](const char* name, auto run) { if (only.isEmpty() || only == "features" || only == name) { ran++; run(); } };
     part("autosave", checkAutosave);
     part("countin", checkCountIn);
     part("midi", checkMidi);
@@ -809,6 +830,11 @@ void checkFeatures(MainWindow& win, Studio& st) {
     part("punch", [&] { checkPunch(win, st); });
     part("markers", [&] { checkMarkers(win, st); });
     part("effects", [&] { checkNewEffects(); });
+    part("drop", [&] { checkDrop(win, st); });
+    part("mcp", [&] { checkMcp(); });
+    part("keyboards", [&] { checkKeyboards(win, st); });
+    part("silence", [&] { checkSilence(win, st); });
+    CHECK(ran > 0);  // no such part
 }
 
 // ---- outside plugins, with the small test plugin from tests/ ----
@@ -1235,4 +1261,269 @@ void checkNewEffects() {
     }
     for (const TypeInfo& i : effectTypes()) { auto e = makeEffect(i.type); CHECK(e && e->type == i.type && e->name == i.name); }
     section("new effects", before);
+}
+
+// ---- dropping files, and the length of the timeline ----
+static void waitFor(int ms) { QElapsedTimer t; t.start(); while (t.elapsed() < ms) QApplication::processEvents(QEventLoop::AllEvents, 10); }
+
+QT_WARNING_PUSH
+QT_WARNING_DISABLE_DEPRECATED  // Qt 6.2 has only the older constructors of these events
+static void drop(QWidget* w, const QPoint& at, const QStringList& files, int hold = 0) {
+    QMimeData md; QList<QUrl> urls;
+    for (const QString& f : files) urls << QUrl::fromLocalFile(f);
+    md.setUrls(urls);
+    QDragEnterEvent in(at, Qt::CopyAction, &md, Qt::LeftButton, Qt::NoModifier); QApplication::sendEvent(w, &in);
+    CHECK(in.isAccepted());
+    QDragMoveEvent mv(at, Qt::CopyAction, &md, Qt::LeftButton, Qt::NoModifier); QApplication::sendEvent(w, &mv);
+    if (hold) waitFor(hold);
+    w->grab();
+    QDropEvent d(at, Qt::CopyAction, &md, Qt::LeftButton, Qt::NoModifier); QApplication::sendEvent(w, &d);
+    waitFor(30);
+}
+
+void checkDrop(MainWindow& win, Studio& st) {
+    int before = fails;
+    QTemporaryDir dir;
+    std::vector<float> x((size_t)st.eng.sr * 2);
+    for (size_t i = 0; i < x.size(); i++) x[i] = 0.3f * std::sin(i * 0.05f);
+    QString a = dir.path() + "/kick one.wav", b = dir.path() + "/b.flac", junk = dir.path() + "/broken.wav", text = dir.path() + "/readme.txt";
+    CHECK(writeAudio(a.toStdString(), x, x, st.eng.sr) && writeAudio(b.toStdString(), x, x, st.eng.sr));
+    { QFile f(text); CHECK(f.open(QIODevice::WriteOnly)); f.write("hello"); }
+    auto* arr = win.findChild<ArrangeView*>();
+    QWidget* v = arr->viewport();
+    auto rowY = [](int t) { return ArrangeView::RULER + t * ArrangeView::TRACKH + 20; };
+    st.newProject(false); st.eng.setTempo(120); st.touch();
+    double start = 256;                                                 // 64 bars of 4/4
+    CHECK(std::fabs(arr->timelineEnd() - start) < 1e-6);
+    // two files at beat 8: the instrument track cannot hold them, so each gets a track
+    drop(v, QPoint(arr->beatToX(8) + 1, rowY(0)), {a, b});
+    CHECK(st.trackCount() == 3 && st.track(1)->type == Track::Audio && st.track(2)->clips.size() == 1);
+    CHECK(st.trackCount() == 3 && std::fabs(st.track(1)->clips[0].start - 8) < 0.51 && st.track(1)->clips[0].name == "kick one" && std::fabs(st.track(1)->clips[0].len - 4) < 0.01);
+    // onto an audio track: stays there
+    drop(v, QPoint(arr->beatToX(20) + 1, rowY(1)), {a});
+    CHECK(st.trackCount() == 3 && st.track(1)->clips.size() == 2);
+    st.undo(); CHECK(st.track(1)->clips.size() == 1);
+    // anything else is refused
+    { QMimeData md; md.setUrls({QUrl::fromLocalFile(text)}); QDragEnterEvent in(QPoint(5, 60), Qt::CopyAction, &md, Qt::LeftButton, Qt::NoModifier); in.ignore(); QApplication::sendEvent(v, &in); CHECK(!in.isAccepted()); }
+
+    // 64 bars are 128 s; a song that reaches them gets 10 s (20 beats) more, again and again
+    auto endWith = [&](double at) { st.track(1)->clips[0].start = at; st.touch(); return arr->timelineEnd(); };
+    CHECK(std::fabs(endWith(251) - 256) < 1e-6);                        // ends at 255
+    CHECK(std::fabs(endWith(252) - 276) < 1e-6);                        // reaches 256
+    CHECK(std::fabs(endWith(271) - 276) < 1e-6 && std::fabs(endWith(272) - 296) < 1e-6);
+    CHECK(std::fabs(endWith(1000) - 1016) < 1e-6 && std::fabs(endWith(8) - 256) < 1e-6);
+    st.eng.setTempo(60); st.track(1)->clips[0].start = 300; CHECK(std::fabs(arr->timelineEnd() - 306) < 1e-6);  // 10 s are 10 beats now
+    st.eng.setTempo(120); endWith(8);
+    // holding a file at the right edge moves on past the end
+    auto* bar = arr->horizontalScrollBar();
+    bar->setValue(bar->maximum());
+    int max0 = bar->maximum();
+    drop(v, QPoint(v->width() - 10, rowY(2)), {a}, 700);
+    CHECK(st.track(2)->clips.size() == 2 && st.track(2)->clips.back().start > 256 && arr->timelineEnd() > 256 && bar->maximum() > max0);
+    bar->setValue(0);
+    // recording or playing past the end makes room too
+    st.track(2)->clips.clear(); st.eng.seek(300); st.eng.play(); arr->setPlayhead(300); CHECK(std::fabs(arr->timelineEnd() - 316) < 1e-6); st.stop(); arr->setPlayhead(0);
+    CHECK(std::fabs(arr->timelineEnd() - 256) < 1e-6);
+
+    // on the controls: becomes an instrument. Elsewhere in the window: a new track at the playhead
+    auto* tabs = win.findChild<QTabWidget*>(); tabs->setCurrentIndex(0); st.selectTrack(0); waitFor(30);
+    auto* panel = win.findChild<PluginPanel*>();
+    int n = st.trackCount();
+    drop(&win, panel->mapTo(&win, QPoint(30, 40)), {a});
+    CHECK(st.trackCount() == n + 1 && st.curTrack()->inst && st.curTrack()->inst->type == "sampler" && st.curTrack()->inst->sample);
+    drop(&win, panel->mapTo(&win, QPoint(30, 40)), {b});
+    CHECK(st.trackCount() == n + 1 && st.curTrack()->inst->sample && QString::fromStdString(st.curTrack()->inst->sample->path).endsWith("b.flac"));
+    st.eng.seek(12);
+    drop(&win, QPoint(20, win.height() - 10), {a});
+    CHECK(st.trackCount() == n + 2 && std::fabs(st.track(n + 1)->clips[0].start - 12) < 1e-6);
+    // a project opens
+    QString err, song = dir.path() + "/song.twproj";
+    { Studio o; o.newProject(true); CHECK(o.save(song, &err)); }
+    st.dirty = false;
+    drop(&win, QPoint(20, win.height() - 10), {song});
+    CHECK(st.trackCount() == 6 && st.filePath == song);
+    st.newProject(false); st.dirty = false;
+    section("dropping files and song length", before);
+}
+QT_WARNING_POP
+
+// ---- read-only access for AI assistants ----
+void checkMcp() {
+    int before = fails;
+    QTemporaryDir dir;
+    QString err, root = dir.path() + "/shared";
+    QDir().mkpath(root + "/more");
+    { Studio s; shortSong(s, 8); s.track(0)->mute = true; s.addMarker(4, "Drop"); CHECK(s.save(root + "/more/one.twproj", &err)); s.newProject(false); CHECK(s.save(root + "/empty.twproj", &err)); CHECK(s.save(dir.path() + "/secret.twproj", &err)); }
+    QFile::link(dir.path() + "/secret.twproj", root + "/link.twproj");
+    { QFile f(root + "/bad.twproj"); if (f.open(QIODevice::WriteOnly)) f.write("{ not a song"); }
+    std::map<QString, QByteArray> files;
+    auto snapshot = [&] { std::map<QString, QByteArray> m; QDirIterator it(dir.path(), QDir::Files, QDirIterator::Subdirectories); while (it.hasNext()) { QString p = it.next(); m[p] = bytesOf(p.toStdString()) + QFileInfo(p).lastModified().toString(Qt::ISODateWithMs).toUtf8(); } return m; };
+    files = snapshot();
+    McpServer m({root});
+    auto ask = [&](const QString& method, const QJsonObject& params = {}) {
+        QByteArray r = m.handle(QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", 7}, {"method", method}, {"params", params}}).toJson(QJsonDocument::Compact));
+        CHECK(!r.contains('\n'));
+        QJsonObject o = QJsonDocument::fromJson(r).object();
+        CHECK(o["id"].toInt() == 7 && o["jsonrpc"].toString() == "2.0");
+        return o;
+    };
+    bool failed = false;
+    auto call = [&](const char* tool, const QJsonObject& args = {}) {
+        QJsonObject r = ask("tools/call", {{"name", tool}, {"arguments", args}})["result"].toObject();
+        failed = r["isError"].toBool();
+        return QJsonDocument::fromJson(r["content"].toArray()[0].toObject()["text"].toString().toUtf8()).object();
+    };
+    QJsonObject init = ask("initialize", {{"protocolVersion", "2025-06-18"}})["result"].toObject();
+    CHECK(init["protocolVersion"].toString() == "2025-06-18" && init["capabilities"].toObject().contains("tools"));
+    CHECK(ask("initialize", {{"protocolVersion", "1999-01-01"}})["result"].toObject()["protocolVersion"].toString() == "2025-11-25");
+    QJsonArray tools = ask("tools/list")["result"].toObject()["tools"].toArray();
+    CHECK(tools.size() == 4);
+    for (const QJsonValue& t : tools) CHECK(t["annotations"].toObject()["readOnlyHint"].toBool() && t["inputSchema"].toObject()["type"].toString() == "object");
+    CHECK(m.handle("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").isEmpty());
+    CHECK(QJsonDocument::fromJson(m.handle("nonsense")).object()["error"].toObject()["code"].toInt() == -32700);
+    CHECK(QJsonDocument::fromJson(m.handle("[1]")).object()["error"].toObject()["code"].toInt() == -32600);
+    CHECK(ask("tools/delete")["error"].toObject()["code"].toInt() == -32601 && ask("tools/call", {{"name", "save_song"}}).contains("error"));
+
+    QJsonArray songs = call("list_songs")["songs"].toArray();
+    QStringList names; for (const QJsonValue& s : songs) names << s["song"].toString();
+    names.sort(); CHECK(names == QStringList({"bad.twproj", "empty.twproj", "more/one.twproj"}));
+    QJsonObject one{{"song", "more/one.twproj"}}, s = call("get_song", one);
+    CHECK(!failed && s["tracks"].toArray().size() == 6 && s["tempo_bpm"].toDouble() == 96 && s["markers"].toArray()[0].toObject()["at"].toString() == "2:1");
+    CHECK(s["tracks"].toArray()[0].toObject()["mute"].toBool() && s["tracks"].toArray()[1].toObject()["regions"].toArray().size() == 1);
+    CHECK(!QJsonDocument(s).toJson().contains(dir.path().toUtf8()));    // where files are is not told
+    QJsonObject notes = call("get_notes", {{"song", "more/one.twproj"}, {"track", 1}});
+    int total = notes["total"].toInt();
+    CHECK(!failed && total > 10 && notes["notes"].toArray().size() == total);
+    int part = call("get_notes", {{"song", "more/one.twproj"}, {"track", 1}, {"from_bar", 1}, {"to_bar", 1}})["total"].toInt();
+    int rest = call("get_notes", {{"song", "more/one.twproj"}, {"track", 1}, {"from_bar", 2}})["total"].toInt();
+    CHECK(part > 0 && rest > 0 && part + rest == total);
+    call("get_notes", {{"song", "more/one.twproj"}, {"track", 99}}); CHECK(failed);
+    QJsonObject mix = call("analyze_mix", one);
+    CHECK(!failed && mix["tracks"].toArray().size() == 5);             // one of six is muted
+    { Studio o; CHECK(o.load(root + "/more/one.twproj", &err)); std::string e; CHECK(o.eng.exportMix((dir.path() + "/x.wav").toStdString(), &e)); CHECK(std::fabs(o.eng.exportLufs - mix["loudness_lufs"].toDouble()) < 0.11); QFile::remove(dir.path() + "/x.wav"); }
+    double shares = 0; for (const QJsonValue& v : mix["share_of_energy"].toObject()) shares += v.toString().chopped(1).toDouble();
+    CHECK(std::fabs(shares - 100) < 0.5);
+    call("analyze_mix", {{"song", "empty.twproj"}}); CHECK(failed);
+    // nothing outside of the shared folder, whatever it is called
+    for (const QString& bad : {QString("../secret.twproj"), dir.path() + "/secret.twproj", QString("more/../../secret.twproj"), QString("link.twproj"), QString("/etc/passwd"), QString(""), QString("more"), QString("bad.twproj")})
+        for (const char* t : {"get_song", "analyze_mix"}) { call(t, {{"song", bad}}); CHECK(failed); }
+    CHECK(snapshot() == files);                                         // and nothing was written
+    section("read-only access for AI assistants", before);
+}
+
+// ---- which keyboards and programs may play ----
+void checkKeyboards(MainWindow& win, Studio& st) {
+    int before = fails;
+    // starting the app does not touch the settings, and other copies never see a half-written file
+    QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation), layout = config + "/tonewright/controller.json";
+    CHECK(config.startsWith(QDir::tempPath()) && st.recordingsDir().startsWith(QDir::tempPath()));  // none of the user's folders
+    {
+        Studio a; a.pads[2].num = 99; a.pads[2].action = "play"; a.midiMapEdited();
+        QByteArray saved = bytesOf(layout.toStdString());
+        QDateTime when = QFileInfo(layout).lastModified();
+        CHECK(saved.size() > 1000);
+        waitFor(20);
+        Studio b; CHECK(b.pads[2].num == 99 && b.pads[2].action == "play" && b.eng.noteMapped[9][99].load());
+        CHECK(QFileInfo(layout).lastModified() == when && bytesOf(layout.toStdString()) == saved);
+        QFile::remove(layout);
+    }
+
+    FakeKeys keys("Selftest Keys", true), program("Selftest Program", false);
+    if (!keys.ok()) { fprintf(stderr, "keyboards: skipped (no ALSA sequencer on this machine)\n"); return; }
+    auto source = [&](const char* name) { for (auto& s : st.eng.midiSources()) if (s.name == name) return s; return Engine::MidiSource(); };
+    auto until = [](auto done) { QElapsedTimer t; t.start(); while (t.elapsed() < 3000) { if (done()) return true; waitFor(5); } return false; };
+    auto level = [&](double seconds) { waitFor(30); pump(st.eng, (int)(seconds * 48000)); st.track(0)->peakL.store(0); pump(st.eng, 4800); return st.track(0)->peakL.load(); };
+    st.newProject(false); st.setPatch(0, "Jazz Organ");                 // sounds for as long as a key is held
+    st.eng.startMidi();
+    // a keyboard is connected at once. Another program is only offered: what it sends stays silent
+    CHECK(source("Selftest Keys").on && source("Selftest Keys").keyboard && keys.listeners() == 1);
+    CHECK(source("Selftest Program").name == "Selftest Program" && !source("Selftest Program").on && !source("Selftest Program").keyboard && program.listeners() == 0);
+    for (auto& s : st.eng.midiSources()) if (s.name == "Midi Through") CHECK(!s.on && !s.keyboard);  // passes on what any program sends
+    program.note(60, 110); CHECK(level(0.2) == 0);
+    program.note(60, 0);
+    if (keys.listeners() == 1) {
+        keys.note(60, 110); CHECK(level(0.2) > 0.01f);
+        keys.note(60, 0); CHECK(level(4) < 0.0005f);
+        // unplugged with a key down, and with the pedal down
+        keys.note(60, 110); keys.note(64, 110); CHECK(level(0.2) > 0.01f);
+        keys.unplug();
+        CHECK(until([&] { return source("Selftest Keys").name.empty(); }) && level(4) < 0.0005f);
+        {
+            FakeKeys again("Selftest Keys", true);                      // plugged in while the app is running
+            CHECK(until([&] { return source("Selftest Keys").on; }) && again.listeners() == 1);
+            again.pedal(true); again.note(60, 110); again.note(60, 0); CHECK(level(1) > 0.01f);  // the pedal holds it
+        }
+        CHECK(until([&] { return source("Selftest Keys").name.empty(); }) && level(4) < 0.0005f);
+    }
+
+    // switched on in the menu, the other program can play; switched off again it falls silent
+    QMenu* menu = nullptr;
+    for (QMenu* m : win.findChildren<QMenu*>()) if (m->title() == "MIDI Inputs") menu = m;
+    CHECK(menu); if (!menu) return;
+    auto entry = [&](const QString& text) { QMetaObject::invokeMethod(menu, "aboutToShow"); for (QAction* a : menu->actions()) if (a->text() == text) return a; return (QAction*)nullptr; };
+    QAction* a = entry("Selftest Program  (software)");
+    CHECK(a && a->isCheckable() && !a->isChecked());
+    if (a) a->trigger();
+    CHECK(until([&] { return source("Selftest Program").on; }) && program.listeners() == 1);
+    if (program.listeners() == 1) { program.note(60, 110); CHECK(level(0.2) > 0.01f); }
+    a = entry("Selftest Program  (software)"); CHECK(a && a->isChecked());
+    if (a) a->trigger();
+    CHECK(until([&] { return !source("Selftest Program").on; }) && program.listeners() == 0 && level(4) < 0.0005f);
+    // choices are remembered, also for a keyboard that was switched off
+    st.setMidiSource("Selftest Program", true); st.setMidiSource("Selftest Keys", false);
+    CHECK(until([&] { return source("Selftest Program").on; }));
+    {
+        FakeKeys again("Selftest Keys", true);
+        Studio next; next.eng.startMidi();
+        int on = 0, off = 0;
+        for (auto& s : next.eng.midiSources()) { on += s.name == "Selftest Program" && s.on; off += s.name == "Selftest Keys" && !s.on && s.keyboard; }
+        CHECK(on == 1 && off == 1);
+        CHECK(until([&] { return !source("Selftest Keys").name.empty(); }) && !source("Selftest Keys").on && again.listeners() == 0);
+    }
+    st.eng.stopMidi();
+    CHECK(st.eng.midiSources().empty());
+    st.newProject(false); st.dirty = false;
+    section("keyboards and other MIDI sources", before);
+}
+
+// ---- nothing goes on sounding by itself ----
+void checkSilence(MainWindow& win, Studio& st) {
+    int before = fails;
+    auto level = [&](double seconds) {  // loudest moment of the next second, after waiting
+        pump(st.eng, (int)(seconds * 48000)); float l = 0;
+        for (int i = 0; i < 10; i++) { st.eng.masterPeakL.store(0); pump(st.eng, 4800); l = std::max(l, st.eng.masterPeakL.load()); }
+        return l;
+    };
+    auto key = [&](bool down, int k, Qt::KeyboardModifiers m = Qt::NoModifier, quint32 scan = 0) {
+        QKeyEvent e(down ? QEvent::KeyPress : QEvent::KeyRelease, k, m, scan, 0, 0); QApplication::sendEvent(&win, &e);
+    };
+    auto* arr = win.findChild<ArrangeView*>();
+    auto* tempo = win.findChild<QDoubleSpinBox*>();
+    st.eng.stop(); st.newProject(false); st.setPatch(0, "Jazz Organ");   // sounds for as long as a key is held
+    win.activateWindow(); arr->setFocus(); waitFor(30);
+    CHECK(level(3) < 0.0005f);
+    // computer keyboard: however a key is let go, its note ends
+    auto plays = [&] { float l = level(0.1); CHECK(l > 0.01f); };
+    key(true, Qt::Key_A); plays(); key(false, Qt::Key_A); CHECK(level(3) < 0.0005f);
+    for (auto m : {Qt::ControlModifier, Qt::AltModifier, Qt::MetaModifier}) { key(true, Qt::Key_A); plays(); key(false, Qt::Key_A, m); CHECK(level(3) < 0.0005f); }
+    key(true, Qt::Key_Semicolon, Qt::NoModifier, 47); plays(); key(false, Qt::Key_Colon, Qt::ShiftModifier, 47); CHECK(level(3) < 0.0005f);
+    key(true, Qt::Key_D); plays(); tempo->setFocus(); key(false, Qt::Key_D); CHECK(level(3) < 0.0005f);
+    key(true, Qt::Key_D); CHECK(level(0.1) < 0.0005f); key(false, Qt::Key_D);  // typing into a field plays nothing
+    arr->setFocus();
+    key(true, Qt::Key_A, Qt::ControlModifier); CHECK(level(0.1) < 0.0005f); key(false, Qt::Key_A, Qt::ControlModifier);  // nor do shortcuts
+    // a loop preview ends when its tab is left
+    auto* tabs = win.findChild<QTabWidget*>();
+    auto* loops = win.findChild<LoopBrowser*>();
+    tabs->setCurrentWidget(loops); waitFor(20);
+    loops->findChild<QListWidget*>()->setCurrentRow(0);
+    QPushButton* preview = nullptr;
+    for (auto* b : loops->findChildren<QPushButton*>()) if (b->isCheckable()) preview = b;
+    CHECK(preview); if (!preview) return;
+    preview->click(); CHECK(st.eng.auditioning() && level(0) > 0.01f);
+    tabs->setCurrentIndex(0); waitFor(20);
+    CHECK(!st.eng.auditioning() && !preview->isChecked() && level(3) < 0.0005f);
+    tabs->setCurrentWidget(loops); waitFor(20); CHECK(!st.eng.auditioning());
+    tabs->setCurrentIndex(0);
+    st.newProject(false); st.dirty = false;
+    section("nothing sounds by itself", before);
 }
