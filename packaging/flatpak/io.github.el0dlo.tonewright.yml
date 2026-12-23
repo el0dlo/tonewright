@@ -1,0 +1,76 @@
+# Builds the Flatpak from this source tree:
+#   flatpak-builder --user --install-deps-from=flathub --repo=repo --force-clean build-dir packaging/flatpak/io.github.el0dlo.tonewright.yml
+#   flatpak build-bundle repo tonewright.flatpak io.github.el0dlo.tonewright
+app-id: io.github.el0dlo.tonewright
+runtime: org.kde.Platform
+runtime-version: '6.9'
+sdk: org.kde.Sdk
+sdk-extensions: [org.freedesktop.Sdk.Extension.rust-stable]
+command: tonewright
+rename-desktop-file: tonewright.desktop
+rename-icon: tonewright
+rename-mime-file: tonewright.xml
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=x11            # windows of outside plugins are X11 windows, also on Wayland desktops
+  - --socket=pulseaudio
+  - --device=all            # MIDI keyboards
+  - --filesystem=xdg-music  # recordings, projects and exported songs
+  - --env=CLAP_PATH=/app/extensions/Plugins/clap
+  - --env=VST3_PATH=/app/extensions/Plugins/vst3
+  - --env=LV2_PATH=/app/extensions/Plugins/lv2:/app/lib/lv2
+add-extensions:
+  # plugins from Flathub, for example org.freedesktop.LinuxAudio.Plugins.LSP
+  org.freedesktop.LinuxAudio.Plugins:
+    directory: extensions/Plugins
+    version: '24.08'
+    add-ld-path: lib
+    merge-dirs: clap;lv2;vst3
+    subdirectories: true
+    no-autodownload: true
+cleanup: [/include, /lib/pkgconfig, /lib/cmake, '*.a', '*.la', /share/man, /share/doc]
+cleanup-commands: ['mkdir -p ${FLATPAK_DEST}/extensions/Plugins']
+modules:
+  - name: portaudio
+    config-opts: [--disable-static, --without-jack, --without-oss]
+    sources:
+      - {type: archive, url: 'https://files.portaudio.com/archives/pa_stable_v190700_20210406.tgz', sha256: 47efbf42c77c19a05d22e627d42873e991ec0c1357219c0d74ce6a2948cb2def}
+  - name: lv2
+    buildsystem: meson
+    config-opts: [-Ddocs=disabled, -Dtests=disabled, -Dplugins=disabled]
+    sources:
+      - {type: archive, url: 'https://lv2plug.in/spec/lv2-1.18.10.tar.xz', sha256: 78c51bcf21b54e58bb6329accbb4dae03b2ed79b520f9a01e734bd9de530953f}
+  - name: zix
+    buildsystem: meson
+    config-opts: [-Ddocs=disabled, -Dtests=disabled, -Dbenchmarks=disabled]
+    sources:
+      - {type: archive, url: 'https://download.drobilla.net/zix-0.8.0.tar.xz', sha256: e9b6fe3ede984fa53f2edcebdabb35fb99ace807722772156aea49c079cad191}
+  - name: serd
+    buildsystem: meson
+    config-opts: [-Ddocs=disabled, -Dtests=disabled, -Dtools=disabled]
+    sources:
+      - {type: archive, url: 'https://download.drobilla.net/serd-0.32.8.tar.xz', sha256: f47259bc38ba553b0deb8b6dab6b5b73d3630469a7c9439ccdca80e06d7c1ece}
+  - name: sord
+    buildsystem: meson
+    config-opts: [-Ddocs=disabled, -Dtests=disabled, -Dtools=disabled]
+    sources:
+      - {type: archive, url: 'https://download.drobilla.net/sord-0.16.22.tar.xz', sha256: bb23b34b216579136795d518cffa73d91cf205594ce9accebfd408afb839173f}
+  - name: sratom
+    buildsystem: meson
+    config-opts: [-Ddocs=disabled, -Dtests=disabled]
+    sources:
+      - {type: archive, url: 'https://download.drobilla.net/sratom-0.6.22.tar.xz', sha256: 0209b7d0f22c96abb416722ed735b0933be47931ecff4aa4b26ded7760b4f252}
+  - name: lilv
+    buildsystem: meson
+    config-opts: [-Ddocs=disabled, -Dtests=disabled, -Dtools=disabled, -Dbindings_py=disabled]
+    sources:
+      - {type: archive, url: 'https://download.drobilla.net/lilv-0.28.0.tar.xz', sha256: 8dcb70adb5cf072335115a6b091f4113710bdc73abaadaa3f9e9c1e55957b149}
+  - name: tonewright
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts: [-DCMAKE_BUILD_TYPE=Release, -DTONEWRIGHT_TESTS=OFF]
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+    sources:
+      - {type: dir, path: ../.., skip: [build, dist, .git, rust/target]}
