@@ -306,6 +306,13 @@ void MainWindow::buildMenus() {
     };
     connect(in, &QMenu::aboutToShow, this, fill);
     fill();
+    QMenu* tm = vw->addMenu("Keyboard Touch");
+    auto* tg = new QActionGroup(tm);
+    const QStringList touches{"Light (soft playing is louder)", "As Played", "Always Full Loudness"};  // in the order of Engine::Touch
+    for (int i = 0; i < touches.size(); i++) {
+        QAction* a = tm->addAction(touches[i], this, [this, i] { st->setKeyTouch(i); });
+        a->setCheckable(true); a->setChecked(i == st->eng.keyTouch.load()); tg->addAction(a);
+    }
     vw->addSeparator();
     typingAct = vw->addAction("Musical Typing (play with the computer keyboard)");
     typingAct->setCheckable(true); typingAct->setChecked(true);

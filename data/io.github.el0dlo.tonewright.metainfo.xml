@@ -37,7 +37,7 @@
   <releases>
     <release version="0.7.0" date="2026-12-24">
       <description>
-        <p>Metronome with its own speed, sound and volume, a practice click, tap tempo, copy and paste for regions and notes, duplicating tracks, playing regions backwards, swing, humanising and scales in the note editor.</p>
+        <p>Metronome with its own speed, sound and volume, a practice click, tap tempo, copy and paste for regions and notes, duplicating tracks, playing regions backwards, swing, humanising and scales in the note editor. The keys of small MIDI keyboards are no longer much quieter than the pads.</p>
       </description>
     </release>
     <release version="0.6.0" date="2026-12-23">

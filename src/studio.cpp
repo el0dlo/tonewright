@@ -30,6 +30,7 @@ Studio::Studio(QObject* parent) : QObject(parent) {
     resetMidiMap();
     loadMidiMap();
     claimPadNotes();
+    eng.keyTouch.store(std::min(2, std::max(0, readSettings("keyboard.json")["touch"].toInt())));
     midiInputs = readSettings("midi-inputs.json");
     for (auto i = midiInputs.begin(); i != midiInputs.end(); ++i) eng.useMidiSource(i.key().toStdString(), i.value().toBool());
     eng.onMidi = [this](int type, int ch, int num, int val) {
@@ -1046,6 +1047,11 @@ void Studio::setMidiSource(const QString& name, bool on) {
     if (!writeSettings("midi-inputs.json", midiInputs)) emit message("The choice of MIDI inputs could not be saved.");
 }
 
+void Studio::setKeyTouch(int touch) {
+    eng.keyTouch.store(touch);
+    if (!writeSettings("keyboard.json", QJsonObject{{"touch", touch}})) emit message("The keyboard touch could not be saved.");
+}
+
 void Studio::midiMapEdited() {
     claimPadNotes();
     saveMidiMap();
@@ -1134,6 +1140,7 @@ void Studio::runPad(MidiSlot& s, bool press, bool release, int vel) {
             else notes = chordNotes(s.altPitch, s.chord);
             s.heldTrack = t == selTrack() ? -1 : t;  // -1 so the selected track records it
             float v = s.mode == 1 ? 1.f : std::max(0.05f, vel / 127.f);
+            if (notes.size() > 1 && s.mode != 1) v *= 0.8f;  // several notes at once are louder than one key
             for (int n : notes) eng.liveNote(n, v, true, s.heldTrack);
             s.heldNotes = notes;
         }

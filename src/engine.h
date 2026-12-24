@@ -227,6 +227,11 @@ public:
     void useMidiSource(const std::string& name, bool on);  // also counts for whenever it appears again
     std::vector<std::string> midiDevices();                // names of those that are connected
     std::string midiSummary();
+    // How the keys of a MIDI keyboard answer. Small keyboards report an ordinary press as a soft one, which sounded much
+    // quieter than their pads. Pads with a job of their own and other programs are not changed.
+    enum Touch { Light, AsPlayed, Full };
+    std::atomic<int> keyTouch{Light};
+    static float touched(float vel, int touch);
     void setTempo(double bpm);
     static void retime(Clip& c, double ratio);       // what a region needs when the tempo is multiplied by `ratio`
     void setPractice(bool on);                       // the metronome without the song

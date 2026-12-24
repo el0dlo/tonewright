@@ -39,6 +39,7 @@ Select a track; whatever you play uses that track's sound.
   <kbd>Z</kbd> and <kbd>X</kbd> move down and up an octave. Turn this off with **View → Musical Typing**.
 - **MIDI keyboard:** plug it in at any time and it connects by itself. Velocity, sustain pedal and pitch bend work.
   Other programs that send MIDI stay silent until you tick them in **View → MIDI Inputs**.
+  If the keys are too quiet or all equally loud, choose another **View → Keyboard Touch**.
 - **Mouse:** click the on-screen keys.
 
 ## Sounds and effects

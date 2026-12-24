@@ -1219,6 +1219,12 @@ void Engine::scanMidi(bool asked) {
 }
 
 // One message from a source; type, num and val as for onMidi.
+float Engine::touched(float vel, int touch) {
+    if (vel <= 0 || touch == AsPlayed) return vel;
+    if (touch == Full) return 1;
+    return std::min(1.f, 0.5f + 0.5f * std::pow(vel, 0.6f));  // soft and loud still differ, but soft is never faint
+}
+
 void Engine::midiMessage(int client, int type, int ch, int num, int val) {
     Held& h = midiHeld[client];
     if (type == 0) h.notes.insert({ch, num});
@@ -1226,7 +1232,11 @@ void Engine::midiMessage(int client, int type, int ch, int num, int val) {
     else if (type == 2 && num == 64) { if (val >= 64) h.pedals.insert(ch); else h.pedals.erase(ch); }
     else if (type == 3) { if (val != 8192) h.bends.insert(ch); else h.bends.erase(ch); }
     // note-offs always pass so a note can never hang when a mapping changes mid-press
-    if (type <= 1 && !noteMapped[ch][num].load() && (type == 1 || !midiLearn.load())) liveNote(num, val / 127.f, type == 0);
+    if (type <= 1 && !noteMapped[ch][num].load() && (type == 1 || !midiLearn.load())) {
+        bool keys = false;
+        if (type == 0) { std::lock_guard<std::mutex> lk(midiMtx); for (const MidiPort& p : midiPorts) keys |= p.client == client && p.src.keyboard; }
+        liveNote(num, keys ? touched(val / 127.f, keyTouch.load()) : val / 127.f, type == 0);
+    }
     if (type == 2 && num == 64) liveControl(1, val >= 64 ? 1.f : 0.f);
     if (onMidi) onMidi(type, ch, num, val);
     else if (type == 3) liveControl(2, 2.f * (val - 8192) / 8192.f);

@@ -159,6 +159,7 @@ public:
     void setLearn(int slot);                              // -1 cancels
     void midiMapEdited();                                 // call after changing a slot
     void setMidiSource(const QString& name, bool on);     // which keyboards and programs may play; remembered
+    void setKeyTouch(int touch);  // Engine::Touch; remembered
     void resetMidiMap();
     int resolveTrack(int t);
     Param* slotParam(const MidiSlot& s);

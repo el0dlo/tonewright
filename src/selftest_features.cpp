@@ -1440,8 +1440,25 @@ void checkKeyboards(MainWindow& win, Studio& st) {
     auto source = [&](const char* name) { for (auto& s : st.eng.midiSources()) if (s.name == name) return s; return Engine::MidiSource(); };
     auto until = [](auto done) { QElapsedTimer t; t.start(); while (t.elapsed() < 3000) { if (done()) return true; waitFor(5); } return false; };
     auto level = [&](double seconds) { waitFor(30); pump(st.eng, (int)(seconds * 48000)); st.track(0)->peakL.store(0); pump(st.eng, 4800); return st.track(0)->peakL.load(); };
-    st.newProject(false); st.setPatch(0, "Jazz Organ");                 // sounds for as long as a key is held
     st.eng.startMidi();
+    // a key pressed normally on a small keyboard is about as loud as a pad
+    if (keys.listeners() == 1) for (const char* patch : {"Grand Piano", "Vintage Electric Piano", "Nylon Guitar"}) {
+        auto loud = [&](int touch, bool pad) {
+            st.newProject(false); st.setPatch(0, patch); st.eng.keyTouch.store(touch);
+            if (pad) for (int n : Studio::chordNotes(48, 2)) st.eng.liveNote(n, 0.8f * 100 / 127.f, true); else keys.note(60, 45);
+            float l = level(0.02);
+            if (pad) for (int n : Studio::chordNotes(48, 2)) st.eng.liveNote(n, 0, false); else keys.note(60, 0);
+            waitFor(20);
+            return 20 * std::log10(std::max(1e-6f, l));
+        };
+        float pad = loud(0, true), light = loud(Engine::Light, false), was = loud(Engine::AsPlayed, false), full = loud(Engine::Full, false);
+        fprintf(stderr, "  %s: pad %.1f dB, key %.1f, before %.1f, full %.1f\n", patch, pad, light, was, full);
+        CHECK(light > was + 1 && full >= light - 0.1f && pad - light < 7);
+    }
+    for (int i = 1; i < 127; i++) CHECK(Engine::touched((i + 1) / 127.f, 0) > Engine::touched(i / 127.f, 0) && Engine::touched(i / 127.f, 1) == i / 127.f);
+    CHECK(Engine::touched(1, 0) == 1);
+    st.setKeyTouch(2); { Studio next; CHECK(next.eng.keyTouch.load() == 2); } st.setKeyTouch(0);
+    st.newProject(false); st.setPatch(0, "Jazz Organ");                 // sounds for as long as a key is held
     // a keyboard is connected at once. Another program is only offered: what it sends stays silent
     CHECK(source("Selftest Keys").on && source("Selftest Keys").keyboard && keys.listeners() == 1);
     CHECK(source("Selftest Program").name == "Selftest Program" && !source("Selftest Program").on && !source("Selftest Program").keyboard && program.listeners() == 0);
