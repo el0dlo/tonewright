@@ -80,6 +80,8 @@ Download the package for your distribution from the
 The release packages are for 64-bit Intel/AMD (x86_64), built on Ubuntu 24.04, current Fedora and current
 Arch. On an older or different distribution, use the AppImage or build from source.
 
+If the AppImage reports that `libOpenGL.so.0` is missing, install `libopengl0` (Ubuntu, Debian) or `libglvnd-opengl` (Fedora).
+
 To build the packages yourself, run `packaging/build-packages.sh` (needs Podman or Docker). They appear in `dist/`.
 On Arch, `packaging/arch/install-gui.sh` builds and installs the package and asks for your password in a window.
 
