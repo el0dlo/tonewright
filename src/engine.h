@@ -133,6 +133,8 @@ struct Track {
     float showL = 0, showR = 0;  // levels taken from the above for drawing (UI only)
     struct Active { int pitch; double end; };
     std::vector<Active> active;
+    int liveKeys = 0;       // pads held that play this track directly
+    int64_t liveLeft = 0;   // frames for which their sound still counts as being played, so the joystick bends it
 };
 
 // Beats are always quarter notes; a bar of 6/8 is three beats long.
@@ -285,6 +287,7 @@ private:
     SongPos songPos(double beat, bool play) const;
     void stemBlock(int n);  // renders the next frames of its tracks without mixing them
     struct LiveEv { int pitch; float vel; bool on; int track; int kind; };  // kind 0 note, 1 sustain pedal, 2 pitch bend
+    float liveBend = 0;  // where the pitch joystick is now, in semitones
     bool sustainDown = false;
     bool sustained[128] = {false};
     struct MidiPort { int client = 0, port = 0; MidiSource src; };

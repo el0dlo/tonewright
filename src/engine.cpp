@@ -694,7 +694,7 @@ void Engine::renderBlock(const float* in, int n) {
         }
     };
     for (const LiveEv& ev : liveQ) {
-        if (ev.kind == 2) { if (selT && selT->inst) selT->inst->bend = ev.vel; continue; }
+        if (ev.kind == 2) { liveBend = ev.vel; continue; }
         if (ev.kind == 1) {
             sustainDown = ev.on;
             if (!sustainDown)
@@ -707,6 +707,10 @@ void Engine::renderBlock(const float* in, int n) {
         }
         bool toSel = ev.track < 0 || ev.track == sel;
         Track* tgt = ev.track < 0 ? selT : (ev.track < (int)proj.tracks.size() ? proj.tracks[ev.track].get() : nullptr);
+        if (ev.track >= 0 && tgt) {
+            tgt->liveKeys = std::max(0, tgt->liveKeys + (ev.on ? 1 : -1));
+            tgt->liveLeft = 2 * (int64_t)sr;
+        }
         if (!ev.on && toSel && sustainDown) { sustained[ev.pitch] = true; continue; }  // pedal holds the note
         if (ev.on && toSel) {
             if (sustained[ev.pitch]) { sustained[ev.pitch] = false; if (tgt && tgt->inst) tgt->inst->noteOff(ev.pitch); recClose(ev.pitch); }
@@ -720,6 +724,13 @@ void Engine::renderBlock(const float* in, int n) {
         }
     }
     liveQ.clear();
+    // The joystick bends what is being played: the selected track and those played by pads, whatever their sound.
+    // All others stay in tune, also a track that was left while the stick was pushed.
+    for (auto& t : proj.tracks) if (t->inst) {
+        bool live = t.get() == selT || t->liveKeys > 0 || t->liveLeft > 0;
+        if (!t->liveKeys && t->liveLeft > 0 && liveBend == 0) t->liveLeft -= n;
+        t->inst->bend = live && !offline.load() ? liveBend : 0;
+    }
 
     scanSolo();
     renderTracks(in, n, play, rec, b0, b1, selT);

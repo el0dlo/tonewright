@@ -209,7 +209,8 @@ control can be changed:
 - **Pads** can play drum hits, notes or chords, run the transport, undo, switch tracks, mute and solo. *Automatic*
   pads play drums on a drum kit and chords or notes on everything else.
 - **Knobs** can follow the selected instrument (*Smart control*), or set one parameter, volume, pan, master volume or tempo.
-- **The joystick** bends pitch left and right (up to ±12 semitones) and adds modulation up and down. Both can be reassigned.
+- **The joystick** bends pitch left and right (up to ±12 semitones), for every sound you play with the keys or pads,
+  drums and samples too, and adds modulation up and down. Both can be reassigned.
 - **Load pad layout…** sets all 16 pads at once. **Reset to Defaults** starts over.
 
 Assignments are saved automatically and apply to every project.

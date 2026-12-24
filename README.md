@@ -75,6 +75,7 @@ Download the package for your distribution from the
 | Arch and derivatives | `sudo pacman -U ./tonewright-*.pkg.tar.zst` |
 | Debian / Ubuntu | `sudo apt install ./tonewright-*.deb` |
 | Fedora | `sudo dnf install ./tonewright-*.rpm` |
+| Flatpak | `flatpak install ./tonewright-*.flatpak` |
 | Any other (AppImage) | `chmod +x Tonewright_Studio-*.AppImage`, then double-click it |
 
 The release packages are for 64-bit Intel/AMD (x86_64), built on Ubuntu 24.04, current Fedora and current
@@ -113,8 +114,7 @@ The [user guide](docs/USER_GUIDE.md) explains everything step by step.
 
 ## Good to know
 
-This is an early release. Time signature is fixed at 4/4, audio clips do not stretch when the tempo changes,
-and third-party plugins (LV2/VST) are not supported.
+This is an early release. A song has one tempo from start to end; it cannot change along the way yet.
 
 ## Contributing
 

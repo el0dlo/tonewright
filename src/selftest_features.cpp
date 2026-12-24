@@ -814,6 +814,7 @@ void checkKeyboards(MainWindow& win, Studio& st);
 void checkSilence(MainWindow& win, Studio& st);
 void checkMetronome(MainWindow& win, Studio& st);
 void checkEditing(MainWindow& win, Studio& st);
+void checkJoystick(Studio& st);
 
 void checkFeatures(MainWindow& win, Studio& st) {
     // TONEWRIGHT_SELFTEST_PART=<name> runs one of these alone, so they can run side by side
@@ -841,6 +842,7 @@ void checkFeatures(MainWindow& win, Studio& st) {
     part("silence", [&] { checkSilence(win, st); });
     part("metronome", [&] { checkMetronome(win, st); });
     part("editing", [&] { checkEditing(win, st); });
+    part("joystick", [&] { checkJoystick(st); });
     CHECK(ran > 0);  // no such part
 }
 
@@ -1713,4 +1715,81 @@ void checkEditing(MainWindow& win, Studio& st) {
     act("Duplicate Selected Track"); CHECK(st.trackCount() == tracks + 1);
     st.newProject(false); st.dirty = false;
     section("copying, reversing and note tools", before);
+}
+
+// ---- the joystick bends whatever is played ----
+void checkJoystick(Studio& st) {
+    int before = fails;
+    st.persistMap = false;
+    MidiSlot keep[Studio::NSLOTS]; for (int i = 0; i < Studio::NSLOTS; i++) keep[i] = st.pads[i];
+    st.resetMidiMap();
+    st.pads[16].index = 6;  // a fifth: easy to measure, and the overtones of the two notes do not coincide
+    auto stick = [&](int v) { st.handleMidi(3, 0, 0, v); };
+    // Loudness on a scale of 48 frequencies per octave. If the pitch goes up, the whole picture moves by that many steps.
+    using Picture = std::vector<double>;
+    auto picture = [&](int frames) {
+        std::vector<float> in(512, 0.f), o(512), x;
+        while ((int)x.size() < frames) { st.eng.audioCallback(in.data(), o.data(), 256); for (int i = 0; i < 256; i++) x.push_back(o[(size_t)i * 2]); }
+        Picture out;
+        for (double f = 50; f < 18000; f *= std::pow(2, 1 / 48.0)) {
+            double c = 2 * std::cos(2 * M_PI * f / 48000), a = 0, b = 0;
+            for (int i = 0; i < frames; i++) { double v = x[(size_t)i] * (0.5 + 0.5 * std::cos(M_PI * i / frames)) + c * a - b; b = a; a = v; }
+            out.push_back(a * a + b * b - c * a * b);
+        }
+        return out;
+    };
+    auto moved = [](const Picture& a, const Picture& b) {  // semitones from a to b
+        auto level = [](const Picture& p, size_t i) { double s = 0; for (size_t k = i < 2 ? 0 : i - 2; k < std::min(p.size(), i + 3); k++) s += p[k]; return std::sqrt(std::sqrt(s)); };
+        double best = -1; int at = -99;
+        for (int d = -16; d <= 44; d++) {  // less than an octave, which would match as well
+            double ab = 0, aa = 1e-30, bb = 1e-30;
+            for (size_t i = 0; i < a.size(); i++) if ((int)i + d >= 0 && i + d < b.size()) { double u = level(a, i), v = level(b, i + d); ab += u * v; aa += u * u; bb += v * v; }
+            if (double r = ab / std::sqrt(aa * bb); r > best) { best = r; at = d; }
+        }
+        return at / 4.0;
+    };
+    auto quiet = [&] { st.eng.seek(0); for (int i = 0; i < 24 && (st.track(0)->peakL.store(0), pump(st.eng, 24000), st.track(0)->peakL.load()) > 1e-5f; i++) {} };
+    auto measure = [&](int note, bool drum, bool during) {  // during: the stick is pushed while the note sounds
+        Picture sum[2];
+        for (int k = 0; k < 2; k++) for (int hit = 0; hit < (drum ? 6 : 1); hit++) {
+            stick(k && !during ? 16383 : 8192); pump(st.eng, 512);
+            st.eng.liveNote(note, 0.8f, true); if (!drum) pump(st.eng, 4800);
+            if (during) { stick(k ? 16383 : 8192); pump(st.eng, 512); }
+            Picture x = picture(drum ? 4096 : 9600);
+            if (sum[k].empty()) sum[k] = x; else for (size_t i = 0; i < x.size(); i++) sum[k][i] += x[i];
+            st.eng.liveNote(note, 0, false); quiet();
+        }
+        stick(8192); pump(st.eng, 512);
+        return moved(sum[0], sum[1]);
+    };
+    st.eng.stop(); st.newProject(false);
+    QTemporaryDir dir; std::vector<float> tone(96000); QString err;
+    for (size_t i = 0; i < tone.size(); i++) tone[i] = 0.5f * (float)std::sin(i * 2 * M_PI * 220 / 48000);
+    CHECK(writeAudio(dir.path().toStdString() + "/tone.wav", tone, tone, 48000));
+    for (const PatchDef& d : patches()) {  // every sound of the library
+        st.setPatch(0, QString::fromStdString(d.name));
+        if (st.track(0)->inst->type == "drums") continue;
+        if (st.track(0)->inst->type == "sampler") CHECK(st.loadSample(0, dir.path() + "/tone.wav", &err));
+        for (auto& f : st.track(0)->fx) f->bypass = true;  // their echoes keep the old pitch
+        double a = measure(48, false, false), b = measure(48, false, true);
+        if (std::fabs(a - 7) > 1 || std::fabs(b - 7) > 1) { CHECK(!"the joystick moves this sound by a fifth"); fprintf(stderr, "  %s: %.2f, while sounding %.2f\n", d.name.c_str(), a, b); }
+    }
+    st.setPatch(0, "Studio Kit");
+    for (int n = 0; n < 128; n++) if (drumName(n)) { double r = measure(n, true, false); if (r < 3) { CHECK(!"the joystick moves this drum"); fprintf(stderr, "  %s: %.2f\n", drumName(n), r); } }
+    // a pad that plays another track; tracks nobody plays stay in tune
+    st.newProject(false); st.addTrack(Track::Midi, "Studio Kit"); st.addTrack(Track::Midi, "Warm Pad"); st.commit(true); st.selectTrack(0);
+    auto bend = [&](int t) { return st.track(t)->inst->bend; };
+    st.pads[0].action = "note"; st.pads[0].track = 1;
+    stick(16383); st.handleMidi(0, 9, 36, 100); pump(st.eng, 512);
+    CHECK(bend(0) > 6.9f && bend(1) > 6.9f && bend(2) == 0);
+    st.handleMidi(1, 9, 36, 0); pump(st.eng, 512); CHECK(bend(1) > 6.9f);   // still ringing
+    stick(8192); pump(st.eng, 48000 * 3); stick(16383); pump(st.eng, 512); CHECK(bend(1) == 0);
+    // changing the track or the sound while the stick is pushed
+    st.selectTrack(2); pump(st.eng, 512); CHECK(bend(0) == 0 && bend(2) > 6.9f);
+    st.setPatch(2, "Grand Piano"); pump(st.eng, 512); CHECK(bend(2) > 6.9f);
+    stick(8192); pump(st.eng, 512); CHECK(bend(0) == 0 && bend(1) == 0 && bend(2) == 0);
+    for (int i = 0; i < Studio::NSLOTS; i++) st.pads[i] = keep[i];
+    st.midiMapEdited();
+    st.newProject(false); st.dirty = false;
+    section("joystick on every sound", before);
 }

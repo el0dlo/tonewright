@@ -604,6 +604,8 @@ public:
         if ((int)tmp.size() < n) tmp.resize(n);
         float drive = 1.f + p(DRIVE) * 5.f, dnorm = 1.f / std::tanh(drive), vol = p(VOL) * 0.62f;
         float hatMul = 1.f + p(HTONE) * 1.2f;
+        const float up = std::pow(2.f, bend / 12.f), pdt = dt * up;  // the joystick moves every sound of the kit
+        auto tuned = [&](float hz) { return std::min(hz * up, fsr * 0.42f); };
         for (auto& x : v) {
             if (!x.on) continue;
             float env = 0, level = 0.8f;
@@ -613,7 +615,7 @@ public:
                 case KICK: {
                     float tau = 0.07f + p(KDECAY) * 0.55f;
                     float f = p(KTUNE) * x.tune + (90.f + p(KPUNCH) * 380.f) * std::exp(-t / 0.018f);
-                    x.ph += f * dt; if (x.ph >= 1) x.ph -= 1;
+                    x.ph += f * pdt; if (x.ph >= 1) x.ph -= 1;
                     env = std::exp(-t / tau);
                     s = std::sin(TAU * x.ph) * env + rng.next() * std::exp(-t / 0.0025f) * p(KPUNCH) * 0.5f;
                     s = std::tanh(s * 1.6f); level = 1.0f;
@@ -621,11 +623,11 @@ public:
                 }
                 case SNARE: {
                     float f = p(STUNE) * x.tune * (1.f + 0.4f * std::exp(-t / 0.01f));
-                    x.ph += f * dt; if (x.ph >= 1) x.ph -= 1;
-                    x.ph2 += f * 1.59f * dt; if (x.ph2 >= 1) x.ph2 -= 1;
+                    x.ph += f * pdt; if (x.ph >= 1) x.ph -= 1;
+                    x.ph2 += f * 1.59f * pdt; if (x.ph2 >= 1) x.ph2 -= 1;
                     float tone = (std::sin(TAU * x.ph) + 0.5f * std::sin(TAU * x.ph2)) * std::exp(-t / 0.07f);
                     float ntau = 0.05f + p(SDECAY) * 0.28f;
-                    if (i == 0) x.f1.set(1800.f, 0.7f, fsr);
+                    if (i == 0) x.f1.set(tuned(1800.f), 0.7f, fsr);
                     x.f1.tick(rng.next());
                     env = std::exp(-t / ntau);
                     s = tone * (1.f - 0.5f * p(SSNAP)) * 0.7f + x.f1.hp * env * (0.35f + p(SSNAP) * 0.6f);
@@ -633,14 +635,14 @@ public:
                     break;
                 }
                 case RIM: {
-                    x.ph += 1750.f * dt; if (x.ph >= 1) x.ph -= 1;
-                    x.ph2 += 480.f * dt; if (x.ph2 >= 1) x.ph2 -= 1;
+                    x.ph += 1750.f * pdt; if (x.ph >= 1) x.ph -= 1;
+                    x.ph2 += 480.f * pdt; if (x.ph2 >= 1) x.ph2 -= 1;
                     env = std::exp(-t / 0.012f);
                     s = (std::sin(TAU * x.ph) + (x.ph2 < 0.5f ? 0.5f : -0.5f)) * env; level = 0.6f;
                     break;
                 }
                 case CLAP: {
-                    if (i == 0) x.f1.set(1150.f, 1.8f, fsr);
+                    if (i == 0) x.f1.set(tuned(1150.f), 1.8f, fsr);
                     x.f1.tick(rng.next());
                     if (t < 0.03f) env = std::exp(-std::fmod(t, 0.01f) / 0.003f);
                     else env = std::exp(-(t - 0.03f) / (0.06f + p(SDECAY) * 0.15f));
@@ -649,45 +651,45 @@ public:
                 }
                 case CHH: case PHH: case OHH: {
                     float tau = x.kind == OHH ? 0.18f + p(HDECAY) * 0.6f : (x.kind == CHH ? 0.025f + p(HDECAY) * 0.06f : 0.02f);
-                    if (i == 0) x.f1.set(6500.f + p(HTONE) * 3000.f, 0.8f, fsr);
-                    x.f1.tick(metal(x, hatMul) * 0.7f + rng.next() * 0.3f);
+                    if (i == 0) x.f1.set(tuned(6500.f + p(HTONE) * 3000.f), 0.8f, fsr);
+                    x.f1.tick(metal(x, (hatMul) * up) * 0.7f + rng.next() * 0.3f);
                     env = std::exp(-t / tau);
                     s = x.f1.hp * env * 1.5f; level = 0.5f;
                     break;
                 }
                 case TOM: {
                     float f = p(TTUNE) * x.tune * (1.f + 0.5f * std::exp(-t / 0.03f));
-                    x.ph += f * dt; if (x.ph >= 1) x.ph -= 1;
+                    x.ph += f * pdt; if (x.ph >= 1) x.ph -= 1;
                     env = std::exp(-t / (0.16f + 0.1f / x.tune));
                     s = std::sin(TAU * x.ph) * env + rng.next() * std::exp(-t / 0.004f) * 0.25f; level = 0.85f;
                     break;
                 }
                 case CRASH: {
-                    if (i == 0) x.f1.set(3800.f, 0.7f, fsr);
-                    x.f1.tick(metal(x, 1.4f * x.tune) * 0.5f + rng.next() * 0.5f);
+                    if (i == 0) x.f1.set(tuned(3800.f), 0.7f, fsr);
+                    x.f1.tick(metal(x, (1.4f * x.tune) * up) * 0.5f + rng.next() * 0.5f);
                     env = std::exp(-t / (0.5f + p(CDECAY) * 1.6f));
                     s = x.f1.hp * env * 1.3f; level = 0.5f;
                     break;
                 }
                 case RIDE: {
-                    if (i == 0) x.f1.set(5200.f, 1.5f, fsr);
-                    x.f1.tick(metal(x, 1.9f));
+                    if (i == 0) x.f1.set(tuned(5200.f), 1.5f, fsr);
+                    x.f1.tick(metal(x, (1.9f) * up));
                     env = std::exp(-t / (0.4f + p(CDECAY) * 1.2f));
                     s = (x.f1.bp * 2.f + x.f1.hp * 0.4f) * (env * 0.7f + std::exp(-t / 0.03f) * 0.6f); level = 0.42f;
                     break;
                 }
                 case COW: {
-                    x.ph += 540.f * dt; if (x.ph >= 1) x.ph -= 1;
-                    x.ph2 += 800.f * dt; if (x.ph2 >= 1) x.ph2 -= 1;
-                    if (i == 0) x.f1.set(800.f, 2.5f, fsr);
+                    x.ph += 540.f * pdt; if (x.ph >= 1) x.ph -= 1;
+                    x.ph2 += 800.f * pdt; if (x.ph2 >= 1) x.ph2 -= 1;
+                    if (i == 0) x.f1.set(tuned(800.f), 2.5f, fsr);
                     x.f1.tick((x.ph < 0.5f ? 1.f : -1.f) + (x.ph2 < 0.5f ? 1.f : -1.f));
                     env = 0.7f * std::exp(-t / 0.015f) + 0.3f * std::exp(-t / 0.12f);
                     s = x.f1.bp * env; level = 0.5f;
                     break;
                 }
                 case TAMB: case SHAKER: default: {
-                    if (i == 0) x.f1.set(x.kind == TAMB ? 7500.f : 5500.f, 1.2f, fsr);
-                    x.f1.tick(rng.next() + (x.kind == TAMB ? metal(x, 2.6f) : 0.f));
+                    if (i == 0) x.f1.set(tuned(x.kind == TAMB ? 7500.f : 5500.f), 1.2f, fsr);
+                    x.f1.tick(rng.next() + (x.kind == TAMB ? metal(x, (2.6f) * up) : 0.f));
                     float att = x.kind == SHAKER ? std::min(1.f, t / 0.012f) : 1.f;
                     env = att * std::exp(-t / (x.kind == TAMB ? 0.09f : 0.04f));
                     s = x.f1.hp * env; level = 0.4f;
