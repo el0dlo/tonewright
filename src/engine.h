@@ -19,7 +19,7 @@ struct AudioData {
     std::string path;
     std::vector<float> L, R;
     std::vector<float> pmin, pmax;
-    double stretch = 1; float pitch = 0;  // how it was changed, for processed copies
+    double stretch = 1; float pitch = 0; bool reversed = false;  // how it was changed, for processed copies
     size_t frames() const { return L.size(); }
     void buildPeaks();
 };
@@ -57,6 +57,7 @@ struct Clip {
     // audio regions: length compared with the file (2 = twice as long) and pitch change in semitones
     double stretch = 1;
     float pitch = 0;
+    bool reversed = false;              // plays backwards; audioOffset then counts from the end of the file
     bool followTempo = false;           // stretches along when the song tempo changes
     std::shared_ptr<AudioData> shaped;  // the audio with both applied; empty while neither is used
     double fadeIn = 0, fadeOut = 0;     // audio regions: beats
@@ -66,7 +67,7 @@ struct Clip {
     int take = 0;
 
     bool isAudio() const { return (bool)audio; }
-    bool isShaped() const { return audio && (std::fabs(stretch - 1) > 1e-6 || std::fabs(pitch) > 1e-4f); }
+    bool isShaped() const { return audio && (reversed || std::fabs(stretch - 1) > 1e-6 || std::fabs(pitch) > 1e-4f); }
     const AudioData& sound() const { return shaped ? *shaped : *audio; }
     void useTake(int i);
     void dropTake(int i);
@@ -139,6 +140,20 @@ struct TimeSig { int bar = 0, num = 4, den = 4; double beats() const { return nu
 
 struct Marker { double beat; std::string name; };
 
+// How the metronome clicks.
+struct Metronome {
+    int rate = 1;         // clicks per beat; 0 = every other beat, -1 = once per bar
+    int sound = 0;        // 0 beep, 1 wood block, 2 soft
+    float vol = 1;
+    bool accent = true;   // the first beat of a bar sounds different
+    // Practice: clicking while the song is stopped
+    double tempo = 0;     // its own tempo, 0 = the tempo of the song
+    int rise = 0, riseBars = 4;  // gets faster by that many BPM every few bars
+    bool operator==(const Metronome& o) const {
+        return rate == o.rate && sound == o.sound && vol == o.vol && accent == o.accent && tempo == o.tempo && rise == o.rise && riseBars == o.riseBars;
+    }
+};
+
 struct Project {
     double tempo = 120;
     std::vector<TimeSig> sigs{TimeSig()};  // in bar order; the first one starts at bar 0
@@ -146,6 +161,8 @@ struct Project {
     int cycleTakes = 0; // recording in a cycle: 0 = takes, except drums which are layered; 1 = always takes; 2 = always layered
     float masterVol = 0.8f;
     bool loopOn = false, metronome = false;
+    Metronome click;
+    int scale = 0, scaleRoot = 0;  // shown in the note editor; 0 = none
     bool punch = false;  // record only inside the cycle range, replacing what is there
     std::vector<Marker> markers;  // in time order
     double loopStart = 0, loopEnd = 16;
@@ -211,6 +228,10 @@ public:
     std::vector<std::string> midiDevices();                // names of those that are connected
     std::string midiSummary();
     void setTempo(double bpm);
+    static void retime(Clip& c, double ratio);       // what a region needs when the tempo is multiplied by `ratio`
+    void setPractice(bool on);                       // the metronome without the song
+    bool practising() const { return practice.load(); }
+    double practiceTempo() const { return practiceBpm.load(); }  // now, as it may be getting faster
     double songEnd();                                // beats
     void prepareTrack(Track& t);
     bool exportMix(const std::string& path, std::string* err);
@@ -252,7 +273,10 @@ private:
     void applyLanes(Track& t, double beat);
     void faderGain(const Track& t, double beat, float& gl, float& gr) const;
     void scanSolo();
-    void click(double from, double b0, double b1, const TimeSig& sig);
+    void click(double from, double b0, double b1, const TimeSig& sig, int rate);
+    std::atomic<bool> practice{false};
+    std::atomic<double> practiceBpm{0};
+    double practiceBeat = 0;
     SongPos songPos(double beat, bool play) const;
     void stemBlock(int n);  // renders the next frames of its tracks without mixing them
     struct LiveEv { int pitch; float vel; bool on; int track; int kind; };  // kind 0 note, 1 sustain pedal, 2 pitch bend
@@ -283,7 +307,7 @@ private:
     std::unique_ptr<Effect> limiter;
     std::unique_ptr<Track> audTrack;
     int64_t audFrame = 0;
-    float clickEnv = 0, clickPh = 0, clickFreq = 1000;
+    float clickEnv = 0, clickPh = 0, clickFreq = 1000, clickDecay = 0.9985f;
     void* stream = nullptr;
     bool paInit = false;
     std::thread midiThread;

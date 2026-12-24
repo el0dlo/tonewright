@@ -282,7 +282,7 @@ void ControllerDialog::load() {
 
     actionBox->clear();
     const QList<QPair<QString, QString>> padActs{{"Automatic (drum hit or chord)", "auto"}, {"Play a chord or note", "chord"}, {"Play a fixed sound", "note"}, {"Play / Stop", "play"}, {"Record", "record"}, {"Go to start", "rewind"},
-        {"Cycle on/off", "loop"}, {"Metronome on/off", "metronome"}, {"Undo", "undo"}, {"Redo", "redo"}, {"Select previous track", "prevTrack"},
+        {"Cycle on/off", "loop"}, {"Metronome on/off", "metronome"}, {"Tap tempo", "tap"}, {"Undo", "undo"}, {"Redo", "redo"}, {"Select previous track", "prevTrack"},
         {"Select next track", "nextTrack"}, {"Mute track", "mute"}, {"Solo track", "solo"}, {"Nothing", "none"}};
     const QList<QPair<QString, QString>> knobActs{{"Smart control (follows instrument)", "smart"}, {"Instrument parameter", "instParam"},
         {"Track volume", "trackVol"}, {"Track pan", "trackPan"}, {"Master volume", "masterVol"}, {"Tempo (60–180 BPM)", "tempo"}, {"Nothing", "none"}};

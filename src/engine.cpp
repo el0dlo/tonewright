@@ -170,7 +170,7 @@ void Track::clear(double from, double to, double spb) {
 
 // Two regions that play one recording without a break, as after a split.
 static bool continues(const Clip& a, const Clip& b, double spb) {
-    return a.audio && a.audio == b.audio && a.stretch == b.stretch && a.pitch == b.pitch && a.gain == b.gain && std::fabs(a.start + a.len - b.start) < 1e-6 &&
+    return a.audio && a.audio == b.audio && a.stretch == b.stretch && a.pitch == b.pitch && a.reversed == b.reversed && a.gain == b.gain && std::fabs(a.start + a.len - b.start) < 1e-6 &&
            std::fabs(a.audioOffset + a.len * spb - b.audioOffset) < 1e-5;
 }
 
@@ -618,12 +618,26 @@ void Engine::updateRouting() {
 }
 
 // Metronome: a high click on the first beat of a bar. `from` is where the bars start counting.
-void Engine::click(double from, double b0, double b1, const TimeSig& sig) {
-    double step = 4.0 / sig.den, k = std::ceil((b0 - from) / step - 1e-9);
+void Engine::click(double from, double b0, double b1, const TimeSig& sig, int rate) {
+    int sub = std::max(1, rate);
+    double step = 4.0 / sig.den / sub, k = std::ceil((b0 - from) / step - 1e-9);
     if (from + k * step >= b1 - 1e-12) return;
-    long beat = std::llround(k) % sig.num;
+    long tick = (long)(std::llround(k) % (sig.num * sub)), beat = tick / sub;
+    if ((rate < 0 && tick) || (rate == 0 && beat % 2)) return;
     bool compound = sig.den >= 8 && sig.num % 3 == 0 && sig.num > 3;  // 6/8, 9/8, 12/8 are felt in groups of three
-    clickEnv = 1; clickPh = 0; clickFreq = beat == 0 ? 1600.f : (compound && beat % 3 == 0 ? 1300.f : 1050.f);
+    const Metronome& m = proj.click;
+    clickEnv = 1; clickPh = 0;
+    clickFreq = !m.accent ? 1050.f : (beat == 0 ? 1600.f : (compound && beat % 3 == 0 ? 1300.f : 1050.f));
+    if (tick % sub) { clickEnv = 0.5f; clickFreq = 850.f; }  // between the beats
+    if (m.sound == 2) clickFreq *= 0.5f;
+    clickDecay = m.sound == 1 ? 0.995f : 0.9985f;
+}
+
+void Engine::setPractice(bool on) {
+    std::lock_guard<std::mutex> lk(mtx);
+    practiceBeat = 0;
+    practiceBpm.store(proj.click.tempo > 0 ? proj.click.tempo : proj.tempo);
+    practice.store(on);
 }
 
 void Engine::stemBlock(int n) {
@@ -740,7 +754,7 @@ void Engine::renderBlock(const float* in, int n) {
     if (counting) {
         const TimeSig& sig = proj.sigAt(recStart);
         double total = proj.countIn * sig.beats(), at = total - preRoll * bpsamp;
-        click(0, at, at + n * bpsamp, sig);
+        click(0, at, at + n * bpsamp, sig, 1);
         countBeat.store((int)std::floor(at * sig.den / 4 + 1e-6) % sig.num + 1);
         preRoll -= n;
         if (preRoll <= 0) {
@@ -751,15 +765,29 @@ void Engine::renderBlock(const float* in, int n) {
     } else if (play && proj.metronome && !offline.load()) {
         int si = proj.sigIndex(b0);
         double from = proj.sigStart(si), next = si + 1 < (int)proj.sigs.size() ? proj.sigStart(si + 1) : 1e18;
-        click(from, b0, std::min(b1, next), proj.sigs[si]);
-        if (next < b1) click(next, next, b1, proj.sigs[si + 1]);
+        click(from, b0, std::min(b1, next), proj.sigs[si], proj.click.rate);
+        if (next < b1) click(next, next, b1, proj.sigs[si + 1], proj.click.rate);
+    }
+    if (practice.load() && !offline.load()) {
+        const Metronome& m = proj.click;
+        if (playing.load()) practiceBeat = 0;  // the song has its own click; practice starts over after it
+        else {
+            const TimeSig& sig = proj.sigAt(b0);
+            double base = m.tempo > 0 ? m.tempo : proj.tempo, bars = std::floor(practiceBeat / sig.beats() + 1e-9);
+            double bpm = std::min(400.0, base + m.rise * std::floor(bars / std::max(1, m.riseBars)));
+            double to = practiceBeat + n * bpm / 60.0 / sr;
+            click(0, practiceBeat, to, sig, m.rate);
+            practiceBeat = to; practiceBpm.store(bpm);
+        }
     }
     float mv = proj.masterVol * proj.masterVol * 1.5f;
     for (int i = 0; i < n; i++) {
         float ck = 0;
         if (clickEnv > 0.001f) {
-            ck = std::sin(clickPh) * clickEnv * 0.35f;
-            clickPh += dsp::TAU * clickFreq / sr; clickEnv *= 0.9985f;
+            ck = std::sin(clickPh);
+            if (proj.click.sound == 1) ck = ck * 0.8f + std::sin(clickPh * 2.7f) * 0.6f;
+            ck *= clickEnv * 0.35f * proj.click.vol;
+            clickPh += dsp::TAU * clickFreq / sr; clickEnv *= clickDecay;
         }
         mixL[i] = mixL[i] * mv + ck; mixR[i] = mixR[i] * mv + ck;
     }
@@ -808,18 +836,20 @@ void Engine::stop() {
     releaseAll();
 }
 
+void Engine::retime(Clip& c, double ratio) {
+    if (!c.isAudio()) return;
+    if (c.followTempo) {  // keeps its place in the bars; Studio renders the new length
+        c.stretch /= ratio; c.audioOffset /= ratio;
+        for (Take& k : c.takes) k.audioOffset /= ratio;
+    } else { c.len *= ratio; c.contentLen *= ratio; }
+}
+
 void Engine::setTempo(double bpm) {
     std::lock_guard<std::mutex> lk(mtx);
     bpm = std::min(300.0, std::max(30.0, bpm));
     double beats = posFrame * bps(), ratio = bpm / proj.tempo;
     for (auto& t : proj.tracks)
-        for (Clip& c : t->clips) {
-            if (!c.isAudio()) continue;
-            if (c.followTempo) {  // keeps its place in the bars; Studio renders the new length
-                c.stretch /= ratio; c.audioOffset /= ratio;
-                for (Take& k : c.takes) k.audioOffset /= ratio;
-            } else { c.len *= ratio; c.contentLen *= ratio; }
-        }
+        for (Clip& c : t->clips) retime(c, ratio);
     proj.tempo = bpm;
     posFrame = (int64_t)std::llround(beats / bps());
 }

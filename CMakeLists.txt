@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(tonewright VERSION 0.6.0 LANGUAGES CXX)
+project(tonewright VERSION 0.7.0 LANGUAGES CXX)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "Tonewright Studio is a Linux-only application (ALSA / PipeWire / JACK).")
@@ -33,7 +33,7 @@ add_executable(tonewright
   src/midifile.cpp
   src/stretch.cpp
   src/mixer.cpp
-  src/mcp.cpp
+  src/mcp.cpp src/edit.cpp src/metronome.cpp
   src/host.cpp
   src/host.h
   src/host_window.cpp

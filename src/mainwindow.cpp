@@ -38,7 +38,7 @@ namespace {
 class MeterWidget : public QWidget {
 public:
     float l = 0, r = 0;
-    MeterWidget() { setFixedSize(110, 16); }
+    MeterWidget() { setFixedSize(90, 16); }
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
@@ -116,10 +116,10 @@ MainWindow::MainWindow(Studio* s) : st(s) {
 }
 
 QWidget* MainWindow::buildTransport() {
-    auto* bar = new QWidget; bar->setFixedHeight(52); bar->setObjectName("transport"); bar->setStyleSheet("QWidget#transport{background:#1f2229;}");
+    auto* bar = new QWidget; bar->setFixedHeight(52); bar->setObjectName("transport"); bar->setStyleSheet("QWidget#transport{background:#1f2229;} QWidget#transport QToolButton{padding:5px 2px;}");  // must fit a 1366 pixel wide screen
     auto* h = new QHBoxLayout(bar); h->setContentsMargins(10, 6, 12, 6); h->setSpacing(6);
     auto mk = [&](const QString& ic, const QString& tip, bool checkable) {
-        auto* b = new QToolButton; b->setIcon(theme::icon(ic)); b->setIconSize(QSize(20, 20)); b->setFixedSize(38, 36);
+        auto* b = new QToolButton; b->setIcon(theme::icon(ic)); b->setIconSize(QSize(20, 20)); b->setFixedSize(34, 36);
         b->setToolTip(tip); b->setCheckable(checkable); b->setFocusPolicy(Qt::NoFocus);
         return b;
     };
@@ -140,23 +140,29 @@ QWidget* MainWindow::buildTransport() {
     recBtn = mk("record", "Record onto the selected track (R)", true); recBtn->setObjectName("rec");
     recBtn->setIcon(theme::icon("record", theme::record));
     loopBtn = mk("loop", "Cycle the loop region (C). Drag in the top strip of the ruler to set it.", true);
-    metroBtn = mk("metro", "Metronome (M)", true);
+    metroBtn = mk("metro", "Metronome (M). Right-click for its speed, sound and practice mode.", true);
+    metroBtn->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(metroBtn, &QToolButton::customContextMenuRequested, this, &MainWindow::showMetronome);
     connect(rew, &QToolButton::clicked, this, [this] { st->eng.seek(0); });
     connect(playBtn, &QToolButton::clicked, this, [this] { st->togglePlay(); });
     connect(recBtn, &QToolButton::clicked, this, [this] { st->toggleRecord(); });
     connect(loopBtn, &QToolButton::clicked, this, [this](bool on) { { auto lk = st->lock(); st->eng.proj.loopOn = on; } arrange->viewport()->update(); });
     connect(metroBtn, &QToolButton::clicked, this, [this](bool on) { st->eng.proj.metronome = on; });
-    writeBtn = new QToolButton; writeBtn->setText("W"); writeBtn->setCheckable(true); writeBtn->setFixedSize(38, 36); writeBtn->setFocusPolicy(Qt::NoFocus);
+    writeBtn = new QToolButton; writeBtn->setText("W"); writeBtn->setCheckable(true); writeBtn->setFixedSize(34, 36); writeBtn->setFocusPolicy(Qt::NoFocus);
     writeBtn->setToolTip("Write automation: while the song plays, every knob or fader you move is remembered");
     connect(writeBtn, &QToolButton::toggled, this, [this](bool on) { st->autoWrite = on; if (on) statusBar()->showMessage("Press play and move any knob or fader: the movement is written as automation.", 8000); });
     h->addWidget(rew); h->addWidget(playBtn); h->addWidget(recBtn); h->addWidget(loopBtn); h->addWidget(writeBtn);
     h->addSpacing(10);
-    posLbl = new QLabel("001 . 1 . 00   0:00.0"); posLbl->setObjectName("lcd"); posLbl->setMinimumWidth(230); posLbl->setAlignment(Qt::AlignCenter);
+    posLbl = new QLabel("001 . 1 . 00   0:00.0"); posLbl->setObjectName("lcd"); posLbl->setMinimumWidth(250); posLbl->setAlignment(Qt::AlignCenter);
     h->addWidget(posLbl);
-    tempoBox = new QDoubleSpinBox; tempoBox->setRange(30, 300); tempoBox->setDecimals(0); tempoBox->setSuffix(" BPM"); tempoBox->setFixedHeight(34); tempoBox->setButtonSymbols(QAbstractSpinBox::NoButtons); tempoBox->setAlignment(Qt::AlignCenter);
-    tempoBox->setToolTip("Tempo: type a number or turn the mouse wheel"); tempoBox->setKeyboardTracking(false);
+    tempoBox = new TempoBox; tempoBox->setFixedHeight(34); tempoBox->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    tempoBox->setToolTip("Tempo: type a number or turn the mouse wheel");
     connect(tempoBox, &QDoubleSpinBox::valueChanged, this, [this](double bpm) { st->eng.setTempo(bpm); st->commit(); tempoBox->clearFocus(); });
     h->addWidget(tempoBox);
+    auto* tapBtn = new QToolButton; tapBtn->setText("Tap"); tapBtn->setFixedHeight(34); tapBtn->setFocusPolicy(Qt::NoFocus);
+    tapBtn->setToolTip("Click in time with the music to set the tempo (/)");
+    connect(tapBtn, &QToolButton::pressed, st, &Studio::tapTempo);
+    h->addWidget(tapBtn);
     sigBtn = new QToolButton; sigBtn->setText("4/4"); sigBtn->setFixedHeight(34); sigBtn->setFocusPolicy(Qt::NoFocus);
     sigBtn->setToolTip("Time signature. Right-click the ruler to change it in the middle of the song.");
     connect(sigBtn, &QToolButton::clicked, this, [this] { showTimeSigMenu(sigBtn); });
@@ -165,12 +171,15 @@ QWidget* MainWindow::buildTransport() {
     connect(countBtn, &QToolButton::clicked, this, [this](bool on) { { auto lk = st->lock(); st->eng.proj.countIn = on ? 1 : 0; } syncTransport(); });
     h->addWidget(sigBtn); h->addWidget(metroBtn); h->addWidget(countBtn);
     h->addStretch(1);
-    auto* ml = new QLabel("Master"); ml->setObjectName("dim");
-    masterSlider = new QSlider(Qt::Horizontal); masterSlider->setRange(0, 100); masterSlider->setFixedWidth(110); masterSlider->setFocusPolicy(Qt::NoFocus);
+    masterSlider = new QSlider(Qt::Horizontal); masterSlider->setRange(0, 100); masterSlider->setFixedWidth(80); masterSlider->setToolTip("Master volume"); masterSlider->setFocusPolicy(Qt::NoFocus);
     connect(masterSlider, &QSlider::valueChanged, this, [this](int x) { st->eng.proj.masterVol = x / 100.f; });
     connect(masterSlider, &QSlider::sliderReleased, this, [this] { st->commit(); });
     masterMeter = new MeterWidget;
-    h->addWidget(ml); h->addWidget(masterSlider); h->addWidget(masterMeter);
+    h->addWidget(masterSlider); h->addWidget(masterMeter);
+    for (QToolButton* b : {libBtn, keyBtn, midiBtn, tapBtn, sigBtn, countBtn}) {
+        b->ensurePolished();
+        b->setFixedWidth(b->fontMetrics().horizontalAdvance(b == sigBtn ? "12/16" : b->text()) + 20);
+    }
     return bar;
 }
 
@@ -210,11 +219,24 @@ void MainWindow::buildMenus() {
     undoAct = addShortcut(e, "Undo", QKeySequence::Undo, this, [this] { st->undo(); });
     redoAct = addShortcut(e, "Redo", QKeySequence("Ctrl+Shift+Z"), this, [this] { st->redo(); });
     e->addSeparator();
+    auto notes = [this] { return editor->roll->hasFocus(); };
+    addShortcut(e, "Cut", QKeySequence::Cut, this, [this, notes] {
+        if (notes()) { if (editor->roll->hasSelection()) { editor->roll->copyNotes(); editor->roll->deleteSelected(); } }
+        else if (st->copyRegion()) arrange->deleteSelected();
+    });
+    addShortcut(e, "Copy", QKeySequence::Copy, this, [this, notes] { if (notes()) editor->roll->copyNotes(); else st->copyRegion(); });
+    addShortcut(e, "Paste at Playhead", QKeySequence::Paste, this, [this, notes] {
+        if (notes() && !st->copiedNotes.empty()) { editor->roll->pasteNotes(); return; }
+        double at = st->eng.posBeats();
+        if (st->eng.playing.load()) at = std::round(at / arrange->snapBeats()) * arrange->snapBeats();
+        st->pasteRegion(at);
+    });
     auto del = [this] { if (editor->roll->hasFocus() && editor->roll->hasSelection()) editor->roll->deleteSelected(); else arrange->deleteSelected(); };
     QAction* delAct = e->addAction("Delete", this, del);
     delAct->setShortcuts({QKeySequence(Qt::Key_Delete), QKeySequence(Qt::Key_Backspace)});
     addShortcut(e, "Duplicate Region", QKeySequence("Ctrl+D"), this, [this] { arrange->duplicateSelected(); });
     addShortcut(e, "Split Region at Playhead", QKeySequence("Ctrl+T"), this, [this] { arrange->splitSelected(); });
+    addShortcut(e, "Reverse Region", QKeySequence("Ctrl+Shift+R"), this, [this] { st->reverseRegion(); });
     addShortcut(e, "Region Gain and Fades…", QKeySequence("Ctrl+G"), this, [this] { arrange->gainDialog(); });
     addShortcut(e, "Crossfade Region with Neighbours", QKeySequence("Ctrl+Shift+F"), this, [this] { arrange->crossfadeSelected(); });
     addShortcut(e, "Select All Notes", QKeySequence::SelectAll, this, [this] { tabs->setCurrentWidget(editor); editor->roll->setFocus(); editor->roll->selectAll(); });
@@ -226,6 +248,7 @@ void MainWindow::buildMenus() {
     addShortcut(t, "New Audio Track", QKeySequence("Ctrl+Alt+A"), this, [this] { addTrackKind(2); });
     addShortcut(t, "New Shared Effect", QKeySequence("Ctrl+Alt+E"), this, [this] { addTrackKind(3); });
     t->addSeparator();
+    addShortcut(t, "Duplicate Selected Track", QKeySequence("Ctrl+Shift+D"), this, [this] { st->duplicateTrack(st->selTrack()); });
     addShortcut(t, "Delete Selected Track", QKeySequence("Ctrl+Backspace"), this, [this] { st->deleteTrack(st->selTrack()); });
 
     QMenu* tr = menuBar()->addMenu("T&ransport");
@@ -234,6 +257,11 @@ void MainWindow::buildMenus() {
     addShortcut(tr, "Go to Start", QKeySequence(Qt::Key_Return), this, [this] { st->eng.seek(0); });
     addShortcut(tr, "Cycle On/Off", QKeySequence("C"), this, [this] { { auto lk = st->lock(); st->eng.proj.loopOn = !st->eng.proj.loopOn; } syncTransport(); arrange->viewport()->update(); });
     addShortcut(tr, "Metronome On/Off", QKeySequence("M"), this, [this] { st->eng.proj.metronome = !st->eng.proj.metronome; syncTransport(); });
+    addShortcut(tr, "Metronome Settings…", QKeySequence("Ctrl+Shift+M"), this, &MainWindow::showMetronome);
+    practiceAct = tr->addAction("Practice Click Without the Song");
+    practiceAct->setCheckable(true);
+    connect(practiceAct, &QAction::triggered, this, [this](bool on) { st->eng.setPractice(on); emit st->transportChanged(); });
+    addShortcut(tr, "Tap Tempo", QKeySequence("/"), st, [this] { st->tapTempo(); })->setAutoRepeat(false);
     tr->addSeparator();
     auto choices = [&](const QString& title, const QStringList& names, QList<QAction*>& acts, auto set) {
         QMenu* m = tr->addMenu(title);
@@ -373,7 +401,7 @@ void MainWindow::syncTransport() {
     playBtn->setChecked(st->eng.playing.load());
     recBtn->setChecked(st->eng.recording.load());
     loopBtn->setChecked(pr.loopOn);
-    metroBtn->setChecked(pr.metronome);
+    metroBtn->setChecked(pr.metronome); practiceAct->setChecked(st->eng.practising());
     punchAct->setChecked(pr.punch);
     countBtn->setChecked(pr.countIn > 0);
     for (int i = 0; i < countActs.size(); i++) countActs[i]->setChecked(i == pr.countIn);
@@ -395,6 +423,7 @@ void MainWindow::tick() {
     QString meter = QString("%1/%2").arg(sig.num).arg(sig.den);
     if (sigBtn->text() != meter) sigBtn->setText(meter);
     if (int count = st->eng.countInBeat()) posLbl->setText(QString("Count-in   %1").arg(count));
+    else if (st->eng.practising() && !st->eng.playing.load()) posLbl->setText(QString("Practice   %1 BPM").arg(st->eng.practiceTempo(), 0, 'g', 5));
     else posLbl->setText(QString("%1 . %2 . %3   %4:%5")
         .arg(bar + 1, 3, 10, QChar('0')).arg(beat + 1).arg(tk, 2, 10, QChar('0'))
         .arg((int)sec / 60).arg(QString::number(std::fmod(sec, 60.0), 'f', 1).rightJustified(4, '0')));
@@ -533,6 +562,11 @@ void MainWindow::offerRecovery() {
     st->hosts.disabled = !plain->isHidden() && plain->isChecked();
     if (!st->recover(found[list->currentRow()], &err)) { QMessageBox::warning(this, "Recover", "Could not recover the project:\n" + err); return; }
     statusBar()->showMessage(st->filePath.isEmpty() ? "Recovered. Save the project to keep it." : "Recovered. Saving will replace " + st->filePath, 12000);
+}
+
+void MainWindow::showMetronome() {
+    if (!metroDlg) metroDlg = new MetronomeDialog(st, this);
+    metroDlg->refresh(); metroDlg->show(); metroDlg->raise(); metroDlg->activateWindow();
 }
 
 void MainWindow::importMidiFile(const QString& path) {

@@ -1,6 +1,9 @@
 // All UI classes.
 #pragma once
 #include "studio.h"
+#include <QStringList>
+#include <QToolButton>
+#include <QDoubleSpinBox>
 #include <QAbstractScrollArea>
 #include <QColor>
 #include <QDialog>
@@ -166,6 +169,16 @@ public:
     void deleteSelected();
     void selectAll();
     void quantize();
+    // These work on the selected notes, or all of them.
+    void swing(double share);    // where the second of two grid steps starts, 0.5 = straight
+    void humanize();
+    void legato();
+    void changeSpeed(double times);  // 2 = twice as fast
+    void fitScale();
+    void copyNotes();
+    void pasteNotes();           // at the playhead
+    static const QStringList& scales();
+    static bool inScale(int pitch, int root, int scale);
     void setSelectedVelocity(float v);
     bool hasSelection();
 signals:
@@ -184,6 +197,8 @@ private:
     enum Drag { None, Move, Resize, Band, Erase, Keys } drag = None;
     QPoint pressPos; QRect band; double pressBeat = 0; int pressPitch = 0, soundingPitch = -1;
     std::vector<Note> orig; bool moved = false;
+    void fitRegion(Clip* c);  // makes it long enough for its notes; caller holds the lock
+    template <class F> void change(F f);
     Clip* lastClip = nullptr;
     Clip* clip();
     bool isDrums();
@@ -205,7 +220,8 @@ public:
     PianoRoll* roll;
     void refresh();
 private:
-    Studio* st; QLabel* title; QComboBox* snapBox; QSlider* velSlider; QLabel* hint;
+    Studio* st; QLabel* title; QComboBox* snapBox; QSlider* velSlider; QLabel* hint; QToolButton* scaleBtn;
+    void showScale();
 };
 
 class PluginPanel : public QWidget {
@@ -327,6 +343,26 @@ private:
     void refreshDevice();
 };
 
+class QSpinBox;
+// A tempo with up to two decimals.
+class TempoBox : public QDoubleSpinBox {
+    Q_OBJECT
+public:
+    explicit TempoBox(QWidget* parent = nullptr);
+protected:
+    QString textFromValue(double v) const override;
+};
+
+class MetronomeDialog : public QDialog {
+    Q_OBJECT
+public:
+    explicit MetronomeDialog(Studio* st, QWidget* parent = nullptr);
+    void refresh();
+private:
+    Studio* st;
+    TempoBox *song, *own; QComboBox *rate, *sound; QSlider* vol; QCheckBox *on, *accent, *ownOn; QSpinBox *rise, *riseBars; QPushButton* start;
+};
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -349,7 +385,7 @@ private:
     QList<QAction*> countActs, takeActs;
     QLabel* posLbl; QDoubleSpinBox* tempoBox; QToolButton *playBtn, *recBtn, *loopBtn, *metroBtn;
     QSlider* masterSlider; QWidget* masterMeter; QLabel* statusLbl;
-    QAction *undoAct, *redoAct, *typingAct, *punchAct;
+    QAction *undoAct, *redoAct, *typingAct, *punchAct, *practiceAct;
     QTimer* timer;
     float mPeakL = 0, mPeakR = 0;
     void buildMenus();
@@ -368,5 +404,7 @@ private:
     void importAudio();
     void showController();
     ControllerDialog* controllerDlg = nullptr;
+    MetronomeDialog* metroDlg = nullptr;
+    void showMetronome();
     int statusTick = 0;
 };

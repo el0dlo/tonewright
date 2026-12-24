@@ -4,6 +4,7 @@
 #include "signalsmith-stretch.h"
 #include <QThreadPool>
 #include <QTimer>
+#include <algorithm>
 #include <list>
 
 // Reads `in` at `step` frames per output frame, so the pitch changes by that factor. Windowed sinc, 100 dB or better.
@@ -31,9 +32,9 @@ static std::vector<float> resample(const std::vector<float>& in, double step, si
     return out;
 }
 
-std::shared_ptr<AudioData> shapeAudio(const AudioData& in, double stretch, float semitones, int sr) {
+std::shared_ptr<AudioData> shapeAudio(const AudioData& in, double stretch, float semitones, int sr, bool reversed) {
     auto out = std::make_shared<AudioData>();
-    out->path = in.path; out->stretch = stretch; out->pitch = semitones;
+    out->path = in.path; out->reversed = reversed; out->stretch = stretch; out->pitch = semitones;
     // The pitch is changed by playing faster or slower, after stretching by the opposite amount. The library can shift the
     // pitch by itself, but then a steady tone ends up as much as 8 cents off; this way it is exact.
     double ratio = std::pow(2.0, semitones / 12.0), longer = stretch * ratio;
@@ -55,6 +56,7 @@ std::shared_ptr<AudioData> shapeAudio(const AudioData& in, double stretch, float
     }
     if (semitones != 0) { out->L = resample(out->L, ratio, n); out->R = resample(out->R, ratio, n); }
     out->L.resize(n); out->R.resize(n);
+    if (reversed) { std::reverse(out->L.begin(), out->L.end()); std::reverse(out->R.begin(), out->R.end()); }
     out->buildPeaks();
     return out;
 }
@@ -64,9 +66,9 @@ namespace {
 struct Cache {
     struct Item { std::shared_ptr<AudioData> src, out; };
     std::list<Item> items;  // most recent first
-    std::shared_ptr<AudioData> find(const std::shared_ptr<AudioData>& src, double st, float pitch) {
+    std::shared_ptr<AudioData> find(const std::shared_ptr<AudioData>& src, double st, float pitch, bool reversed) {
         for (auto it = items.begin(); it != items.end(); ++it)
-            if (it->src == src && it->out->stretch == st && it->out->pitch == pitch) { items.splice(items.begin(), items, it); return items.front().out; }
+            if (it->src == src && it->out->stretch == st && it->out->pitch == pitch && it->out->reversed == reversed) { items.splice(items.begin(), items, it); return items.front().out; }
         return nullptr;
     }
     void add(const std::shared_ptr<AudioData>& src, const std::shared_ptr<AudioData>& out) {
@@ -77,7 +79,7 @@ struct Cache {
     }
 };
 Cache& cache() { static Cache c; return c; }
-bool upToDate(const Clip& c) { return !c.isShaped() ? !c.shaped : (c.shaped && c.shaped->stretch == c.stretch && c.shaped->pitch == c.pitch); }
+bool upToDate(const Clip& c) { return !c.isShaped() ? !c.shaped : (c.shaped && c.shaped->stretch == c.stretch && c.shaped->pitch == c.pitch && c.shaped->reversed == c.reversed); }
 }  // namespace
 
 void Studio::updateShapes() {
@@ -86,16 +88,16 @@ void Studio::updateShapes() {
     for (auto& t : eng.proj.tracks) for (Clip& c : t->clips) {
         if (upToDate(c)) continue;
         std::shared_ptr<AudioData> ready;
-        if (c.isShaped() && !(ready = cache().find(c.audio, c.stretch, c.pitch))) {
+        if (c.isShaped() && !(ready = cache().find(c.audio, c.stretch, c.pitch, c.reversed))) {
             bool running = false;
-            for (auto& j : shaping) running |= j->src == c.audio && j->stretch == c.stretch && j->pitch == c.pitch;
+            for (auto& j : shaping) running |= j->src == c.audio && j->stretch == c.stretch && j->pitch == c.pitch && j->reversed == c.reversed;
             if (running) continue;
             auto j = std::make_shared<ShapeJob>();
-            j->src = c.audio; j->stretch = c.stretch; j->pitch = c.pitch;
+            j->src = c.audio; j->stretch = c.stretch; j->pitch = c.pitch; j->reversed = c.reversed;
             j->result = j->done.get_future();
             int sr = eng.sr;
             shaping.push_back(j);
-            QThreadPool::globalInstance()->start([j, sr] { j->done.set_value(shapeAudio(*j->src, j->stretch, j->pitch, sr)); });
+            QThreadPool::globalInstance()->start([j, sr] { j->done.set_value(shapeAudio(*j->src, j->stretch, j->pitch, sr, j->reversed)); });
             continue;
         }
         old.push_back(std::move(c.shaped));

@@ -368,11 +368,13 @@ void TrackHeader::contextMenuEvent(QContextMenuEvent* e) {
         colors->addAction(QIcon(pm), QString("Color %1").arg(i + 1))->setData(i);
     }
     m.addSeparator();
+    QAction* dup = m.addAction("Duplicate Track");
     QAction* del = m.addAction("Delete Track");
     QAction* a = m.exec(e->globalPos());
     if (!a) return;
     Studio* s = st; int i = idx;
     if (a == ren) rename();
+    else if (a == dup) QTimer::singleShot(0, s, [s, i] { s->duplicateTrack(i); });
     else if (a == del) QTimer::singleShot(0, s, [s, i] { s->deleteTrack(i); });
     else if (Track* t = st->track(idx)) { t->color = a->data().toInt(); QTimer::singleShot(0, s, [s] { s->commit(true); }); }
 }

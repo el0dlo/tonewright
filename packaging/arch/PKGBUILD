@@ -1,6 +1,6 @@
 # Builds the Arch Linux package from this source tree:  cd packaging/arch && makepkg -f
 pkgname=tonewright
-pkgver=0.6.0
+pkgver=0.7.0
 pkgrel=1
 pkgdesc="Music studio: software instruments, effects, MIDI and audio recording"
 arch=('x86_64' 'aarch64')

@@ -74,6 +74,18 @@ your Music folder.
 
 **An existing file:** drag it from your file manager onto the timeline, or use **File → Import Audio File…**
 
+### Tempo and metronome
+
+Type a tempo into the **BPM** box (decimals are fine), turn the mouse wheel over it, or press **Tap** or <kbd>/</kbd> in
+time with the music. A pad of your MIDI controller can tap the tempo too: assign **Tap tempo** to it.
+
+<kbd>M</kbd> switches the metronome on and off. Right-click its button, or choose **Transport → Metronome Settings…**, to
+change how often it clicks (from once per bar to four times per beat), its sound, its volume and the first beat of the bar.
+Clicks are never part of an exported song.
+
+**Practice without the song:** the same window has a practice click that runs while the song is stopped. It can have its
+own tempo, which leaves the song alone, and can get faster every few bars.
+
 ### Count-in and takes
 
 The **1 2 3 4** button counts one bar before recording starts; **Transport → Count-in Before Recording** offers two.
@@ -92,6 +104,9 @@ different take for each part. Drums are added to one pattern instead; change thi
 | Repeat it | Drag the **upper-right** edge (note regions) |
 | Split it | Select it, place the playhead, press <kbd>Ctrl</kbd>+<kbd>T</kbd> |
 | Duplicate / delete it | <kbd>Ctrl</kbd>+<kbd>D</kbd> / <kbd>Delete</kbd> |
+| Cut / copy / paste it | <kbd>Ctrl</kbd>+<kbd>X</kbd> / <kbd>C</kbd> / <kbd>V</kbd>; it is pasted at the playhead on the selected track |
+| Play it backwards | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>; again turns it back |
+| Copy a whole track | Right-click the track → **Duplicate Track** |
 | Cycle a section | Drag in the strip at the very top of the ruler |
 | Zoom / scroll sideways | <kbd>Ctrl</kbd>+wheel / <kbd>Shift</kbd>+wheel |
 | Place without snapping | Hold <kbd>Alt</kbd> while dragging |
@@ -169,6 +184,11 @@ Double-click a region to open it in the **Editor**.
 | Nudge the selection | Arrow keys; <kbd>Shift</kbd>+up or down moves an octave |
 | Change loudness | Select notes, then move **Velocity** |
 | Tidy the timing | **Quantize** (<kbd>Q</kbd>) snaps notes to the **Grid** |
+| Copy notes | <kbd>Ctrl</kbd>+<kbd>C</kbd>, then <kbd>Ctrl</kbd>+<kbd>V</kbd> pastes at the playhead |
+| Change the feel | **Notes** → Swing, Humanise, Connect Notes, Twice or Half as Fast |
+
+These change the selected notes, or all of them if none are selected. **Scale** highlights the notes of a key, and
+**Notes → Move into the Scale** corrects notes outside it.
 
 On drum tracks the rows show drum names instead of piano keys.
 
@@ -234,6 +254,9 @@ What it reads is sent to the assistant's provider. Outside plugins are not start
 | <kbd>M</kbd> | Metronome | <kbd>Ctrl</kbd>+<kbd>T</kbd> | Split at playhead |
 | <kbd>B</kbd> / <kbd>N</kbd> / <kbd>V</kbd> | Controls / Editor / Loops | <kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>E</kbd> | Import / export audio |
 | <kbd>Q</kbd> | Quantize | <kbd>Ctrl</kbd>+<kbd>M</kbd> | MIDI Controller |
+| <kbd>/</kbd> | Tap tempo | <kbd>Ctrl</kbd>+<kbd>X</kbd> / <kbd>C</kbd> / <kbd>V</kbd> | Cut / copy / paste |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> | Metronome settings | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> | Reverse region |
+| | | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> | Duplicate track |
 
 ## Troubleshooting
 

@@ -110,6 +110,7 @@ QJsonObject McpServer::getSong(const QJsonObject& args, QString* err) const {
                 if (c.gain != 1) r["gain_db"] = db(20 * std::log10(std::max(1e-6f, c.gain)));
                 if (std::fabs(c.stretch - 1) > 1e-6) r["length_percent"] = round1(c.stretch * 100);
                 if (c.pitch != 0) r["pitch_semitones"] = c.pitch;
+                if (c.reversed) r["reversed"] = true;
             } else {
                 r["notes"] = (int)c.notes.size();
                 if (c.len > c.contentLen + 1e-6) r["repeats_every_beats"] = round3(c.contentLen);

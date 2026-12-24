@@ -31,7 +31,8 @@ packs to install.
 | 🎛️ **Effects** | EQ, compressor, reverb, tempo delay, chorus, amp drive, phaser, tremolo, auto filter, bitcrusher and limiter. |
 | 🔁 **Loops** | 61 original loops and melodies with preview and key selection. They arrive as notes you can edit. |
 | 🎙️ **Recording** | Record MIDI performances or your microphone, and drag samples straight into the timeline or onto an instrument. |
-| ✏️ **Editing** | Timeline with move, resize, loop, split and duplicate; piano roll with quantize; undo and redo. |
+| ✏️ **Editing** | Timeline with move, resize, loop, split, copy and reverse; piano roll with quantize, swing, humanise and scales; undo and redo. |
+| 🕰️ **Metronome** | Tap the tempo, choose speed, sound and volume, or practise with a click that has its own tempo and gets faster. |
 | 🥁 **MIDI controllers** | Plug in and play, with velocity, sustain pedal and pitch bend. Assign 16 pads in two banks, eight knobs and a joystick with **Learn**. |
 | 🎶 **Smart pads** | Pads play drum hits on drum kits and chords or notes on everything else, or load a ready-made layout. |
 | 📈 **Automation** | Draw or record changes over time for volume, pan, sends and every instrument or effect control. |

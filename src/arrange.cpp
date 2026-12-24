@@ -144,6 +144,7 @@ void ArrangeView::paintEvent(QPaintEvent* ev) {
                 for (int x = vx0; x <= vx1; x++) {
                     // drawn from the original file, so the picture is right even while a stretched copy is being made
                     double s0 = ((x - r.x()) * secPerPx + c.audioOffset) / c.stretch, s1 = s0 + secPerPx / c.stretch;
+                    if (c.reversed) { double end = (double)a.frames() / st->eng.sr, t0 = s0; s0 = end - s1; s1 = end - t0; }
                     long i0 = (long)(s0 * st->eng.sr / AudioData::PEAK), i1 = (long)(s1 * st->eng.sr / AudioData::PEAK);
                     if (i0 < 0 || i0 >= (long)a.pmin.size()) continue;
                     i1 = std::min(std::max(i1, i0), (long)a.pmin.size() - 1);
@@ -195,7 +196,7 @@ void ArrangeView::paintEvent(QPaintEvent* ev) {
             } else if (c.isShaped()) {
                 p.setPen(QColor("#10131a"));
                 p.drawText(head.adjusted(0, 0, -5, 0), Qt::AlignVCenter | Qt::AlignRight,
-                           (std::fabs(c.stretch - 1) > 1e-6 ? QString("%1% ").arg(c.stretch * 100, 0, 'f', 0) : QString()) + (c.pitch != 0 ? QString("%1%2 st").arg(c.pitch > 0 ? "+" : "").arg(c.pitch, 0, 'g', 3) : QString()));
+                           (c.reversed ? QString("◀ ") : QString()) + (std::fabs(c.stretch - 1) > 1e-6 ? QString("%1% ").arg(c.stretch * 100, 0, 'f', 0) : QString()) + (c.pitch != 0 ? QString("%1%2 st").arg(c.pitch > 0 ? "+" : "").arg(c.pitch, 0, 'g', 3) : QString()));
             }
             p.setClipping(false);
         }
@@ -739,11 +740,14 @@ void ArrangeView::contextMenuEvent(QContextMenuEvent* e) {
     QAction* edit = m.addAction("Open in Editor");
     QAction* ren = m.addAction("Rename…");
     m.addSeparator();
+    QAction* cut = m.addAction("Cut");
+    QAction* copy = m.addAction("Copy");
     QAction* split = m.addAction("Split at Playhead");
     QAction* dup = m.addAction("Duplicate");
     QAction* loop = nullptr;
     Clip* cl = st->curClip();
     if (cl && !cl->isAudio()) loop = m.addAction("Loop ×2");
+    QAction* rev = m.addAction("Reverse");
     QAction* shape = cl && cl->isAudio() ? m.addAction("Stretch and Pitch…") : nullptr;
     QAction* gain = cl && cl->isAudio() ? m.addAction("Gain and Fades…") : nullptr;
     QAction* norm = cl && cl->isAudio() ? m.addAction("Normalise") : nullptr;
@@ -755,6 +759,9 @@ void ArrangeView::contextMenuEvent(QContextMenuEvent* e) {
     cl = st->curClip();
     if (!a || !cl) return;
     if (a == shape) stretchDialog();
+    else if (a == copy) st->copyRegion();
+    else if (a == cut) { if (st->copyRegion()) deleteSelected(); }
+    else if (a == rev) st->reverseRegion();
     else if (a == gain) gainDialog();
     else if (a == norm) { float pk = st->regionPeak(*cl); if (pk > 1e-5f) { { auto lk = st->lock(); cl->gain = std::pow(10.f, -1 / 20.f) / pk; } st->commit(); } }
     else if (a == cross) crossfadeSelected();

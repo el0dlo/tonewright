@@ -112,6 +112,11 @@ QByteArray Studio::serialize() {
     root["loopEnd"] = pr.loopEnd;
     root["metronome"] = pr.metronome;
     root["countIn"] = pr.countIn;
+    if (!(pr.click == Metronome())) {
+        const Metronome& m = pr.click;
+        root["click"] = QJsonObject{{"rate", m.rate}, {"sound", m.sound}, {"volume", m.vol}, {"accent", m.accent}, {"tempo", m.tempo}, {"rise", m.rise}, {"riseBars", m.riseBars}};
+    }
+    if (pr.scale) { root["scale"] = pr.scale; root["scaleRoot"] = pr.scaleRoot; }
     root["cycleTakes"] = pr.cycleTakes;
     if (pr.punch) root["punch"] = true;
     if (!pr.markers.empty()) {
@@ -161,6 +166,7 @@ QByteArray Studio::serialize() {
                 co["offset"] = c.audioOffset; co["gain"] = c.gain;
                 if (c.stretch != 1) co["stretch"] = c.stretch;
                 if (c.pitch != 0) co["pitch"] = c.pitch;
+                if (c.reversed) co["reversed"] = true;
                 if (c.followTempo) co["followTempo"] = true;
                 if (c.fadeIn > 0) co["fadeIn"] = c.fadeIn;
                 if (c.fadeOut > 0) co["fadeOut"] = c.fadeOut;
@@ -258,6 +264,7 @@ bool Studio::deserialize(const QByteArray& data, QString* err) {
                 c.audioOffset = co["offset"].toDouble(); c.gain = (float)co["gain"].toDouble(1);
                 c.stretch = std::min(8.0, std::max(0.125, co["stretch"].toDouble(1)));
                 c.pitch = std::min(36.f, std::max(-36.f, (float)co["pitch"].toDouble()));
+                c.reversed = co["reversed"].toBool();
                 c.followTempo = co["followTempo"].toBool();
                 c.fadeIn = std::min(c.len, std::max(0.0, co["fadeIn"].toDouble())); c.fadeOut = std::min(c.len, std::max(0.0, co["fadeOut"].toDouble()));
             } else c.notes = notesFromJson(co["notes"]);
@@ -313,6 +320,16 @@ bool Studio::deserialize(const QByteArray& data, QString* err) {
         pr.loopOn = root["loopOn"].toBool();
         pr.loopStart = root["loopStart"].toDouble(); pr.loopEnd = root["loopEnd"].toDouble(16);
         pr.metronome = root["metronome"].toBool();
+        QJsonObject ck = root["click"].toObject();
+        pr.click = Metronome();
+        pr.click.rate = std::min(4, std::max(-1, ck["rate"].toInt(1)));
+        pr.click.sound = std::min(2, std::max(0, ck["sound"].toInt()));
+        pr.click.vol = std::min(1.5f, std::max(0.05f, (float)ck["volume"].toDouble(1)));
+        pr.click.accent = ck["accent"].toBool(true);
+        if (double own = ck["tempo"].toDouble(); own > 0) pr.click.tempo = std::min(300.0, std::max(30.0, own));
+        pr.click.rise = std::min(20, std::max(0, ck["rise"].toInt()));
+        pr.click.riseBars = std::min(32, std::max(1, ck["riseBars"].toInt(4)));
+        pr.scale = std::min(8, std::max(0, root["scale"].toInt())); pr.scaleRoot = std::min(11, std::max(0, root["scaleRoot"].toInt()));
         if (eng.selTrack.load() >= (int)pr.tracks.size()) eng.selTrack.store(std::max(0, (int)pr.tracks.size() - 1));
         eng.updateRouting();
     }
@@ -328,6 +345,7 @@ bool Studio::deserialize(const QByteArray& data, QString* err) {
 // Undo
 // ---------------------------------------------------------------------------------------
 void Studio::resetHistory() {
+    taps.clear(); tapStep = -1;
     history.clear();
     history.push_back(serialize());
     undoIdx = 0;
@@ -351,6 +369,7 @@ void Studio::commit(bool structural) {
 
 void Studio::undo() {
     if (!canUndo()) return;
+    tapStep = -1;
     deserialize(history[--undoIdx]);
     dirty = true;
     emit structureChanged(); emit contentChanged(); emit selectionChanged();
@@ -358,6 +377,7 @@ void Studio::undo() {
 
 void Studio::redo() {
     if (!canRedo()) return;
+    tapStep = -1;
     deserialize(history[++undoIdx]);
     dirty = true;
     emit structureChanged(); emit contentChanged(); emit selectionChanged();
@@ -375,7 +395,7 @@ void Studio::newProject(bool demo) {
         auto lk = lock();
         old.swap(eng.proj.tracks);
         eng.proj.tempo = 120; eng.proj.loopOn = false; eng.proj.loopStart = 0; eng.proj.loopEnd = 16;
-        eng.proj.metronome = false; eng.proj.masterVol = 0.8f;
+        eng.proj.metronome = false; eng.proj.click = Metronome(); eng.proj.scale = eng.proj.scaleRoot = 0; eng.proj.masterVol = 0.8f;
         eng.proj.sigs = {TimeSig()}; eng.proj.countIn = 1; eng.proj.cycleTakes = 0; eng.proj.punch = false; eng.proj.markers.clear();
         if (demo) buildDemoSong(eng);
         for (auto& t : eng.proj.tracks) if (!t->id) t->id = eng.proj.newId();
@@ -1069,7 +1089,7 @@ QString Studio::slotSignal(int i) const {
 QString Studio::slotSummary(int i) {
     const MidiSlot& s = pads[i];
     static const QHash<QString, QString> names{{"play", "Play / Stop"}, {"record", "Record"}, {"rewind", "To Start"}, {"loop", "Cycle"},
-        {"metronome", "Click"}, {"undo", "Undo"}, {"redo", "Redo"}, {"prevTrack", "Track ▲"}, {"nextTrack", "Track ▼"}, {"mute", "Mute"},
+        {"metronome", "Click"}, {"tap", "Tap Tempo"}, {"undo", "Undo"}, {"redo", "Redo"}, {"prevTrack", "Track ▲"}, {"nextTrack", "Track ▼"}, {"mute", "Mute"},
         {"solo", "Solo"}, {"trackVol", "Volume"}, {"trackPan", "Pan"}, {"masterVol", "Master"}, {"tempo", "Tempo"}};
     static const char* nn[12] = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
     auto chordLabel = [&] {
@@ -1133,6 +1153,7 @@ void Studio::runPad(MidiSlot& s, bool press, bool release, int vel) {
     else if (a == "rewind") eng.seek(0);
     else if (a == "loop") { { auto lk = lock(); eng.proj.loopOn = !eng.proj.loopOn; } emit transportChanged(); }
     else if (a == "metronome") { eng.proj.metronome = !eng.proj.metronome; emit transportChanged(); }
+    else if (a == "tap") tapTempo();
     else if (a == "undo") undo();
     else if (a == "redo") redo();
     else if (a == "prevTrack") selectTrack(selTrack() - 1);

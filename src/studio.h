@@ -23,7 +23,7 @@ class QTimer;
 struct MidiSlot {
     bool knob = false;
     int type = -1, ch = 0, num = 0;  // incoming signal: type -1 unassigned, 0 note, 1 control change, 2 pitch-bend axis
-    QString action;                  // pads: auto chord note play record rewind loop metronome undo redo prevTrack nextTrack mute solo none
+    QString action;                  // pads: auto chord note play record rewind loop metronome tap undo redo prevTrack nextTrack mute solo none
                                      // knobs: smart instParam trackVol trackPan masterVol tempo none
                                      // joystick: bend (index = range in semitones - 1), mod, or any knob action
     int track = -1;                  // -1 selected track, -2 first drum track, >= 0 fixed track
@@ -37,7 +37,7 @@ struct MidiSlot {
 };
 
 // A stretched and pitched copy (stretch.cpp). stretch 2 = twice as long.
-std::shared_ptr<AudioData> shapeAudio(const AudioData& in, double stretch, float semitones, int sr);
+std::shared_ptr<AudioData> shapeAudio(const AudioData& in, double stretch, float semitones, int sr, bool reversed = false);
 
 class Studio : public QObject {
     Q_OBJECT
@@ -123,6 +123,16 @@ public:
 
     int addTrack(Track::Type type, const QString& patch, const QString& name = QString());
     void deleteTrack(int i);
+    int duplicateTrack(int i);  // with its sound, effects and regions; returns the new one or -1
+
+    // Editing (edit.cpp)
+    void tapTempo();            // sets the tempo of the song after two or more calls in time
+    double tapNow();            // the same for another use: returns the tempo, 0 = not known yet
+    double tapBpm(double ms);   // with the time of the tap
+    bool copyRegion();
+    bool pasteRegion(double at);  // onto the selected track
+    bool reverseRegion();
+    std::vector<Note> copiedNotes;  // from the note editor; the first one starts at 0
     void setPatch(int trackIdx, const QString& patch);
     bool importAudio(const QString& path, int trackIdx, double beat, QString* err);
     int addLoop(const QString& loopName, double beat, int transpose = 0);
@@ -168,13 +178,17 @@ signals:
     void midiMapChanged();
 
 private:
+    std::vector<double> taps;
+    int tapStep = -1;  // undo step made by the taps so far
+    std::unique_ptr<Clip> copied;
+    double copiedTempo = 120;
     std::unique_ptr<QLockFile> autosaveLock;  // shows other instances that this one is still running
     QString autosaveFile;
     QByteArray autosaved;
     SNDFILE* takeFile = nullptr;  // audio being recorded, written along the way
     size_t takeFrames = 0;
     void closeTake(bool remove);
-    struct ShapeJob { std::shared_ptr<AudioData> src; double stretch; float pitch; std::promise<std::shared_ptr<AudioData>> done; std::future<std::shared_ptr<AudioData>> result; };
+    struct ShapeJob { std::shared_ptr<AudioData> src; double stretch; float pitch; bool reversed = false; std::promise<std::shared_ptr<AudioData>> done; std::future<std::shared_ptr<AudioData>> result; };
     std::vector<std::shared_ptr<ShapeJob>> shaping;
     QTimer *shapeTimer = nullptr, *settle = nullptr;
     void collectShapes(bool wait);

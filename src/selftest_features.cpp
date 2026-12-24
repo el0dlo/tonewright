@@ -4,6 +4,9 @@
 #include "selftest.h"
 #include <QApplication>
 #include <QDir>
+#include <QAction>
+#include <QLocale>
+#include <QCheckBox>
 #include <QPushButton>
 #include <QListWidget>
 #include <QKeyEvent>
@@ -809,6 +812,8 @@ void checkDrop(MainWindow& win, Studio& st);
 void checkMcp();
 void checkKeyboards(MainWindow& win, Studio& st);
 void checkSilence(MainWindow& win, Studio& st);
+void checkMetronome(MainWindow& win, Studio& st);
+void checkEditing(MainWindow& win, Studio& st);
 
 void checkFeatures(MainWindow& win, Studio& st) {
     // TONEWRIGHT_SELFTEST_PART=<name> runs one of these alone, so they can run side by side
@@ -834,6 +839,8 @@ void checkFeatures(MainWindow& win, Studio& st) {
     part("mcp", [&] { checkMcp(); });
     part("keyboards", [&] { checkKeyboards(win, st); });
     part("silence", [&] { checkSilence(win, st); });
+    part("metronome", [&] { checkMetronome(win, st); });
+    part("editing", [&] { checkEditing(win, st); });
     CHECK(ran > 0);  // no such part
 }
 
@@ -1526,4 +1533,167 @@ void checkSilence(MainWindow& win, Studio& st) {
     tabs->setCurrentIndex(0);
     st.newProject(false); st.dirty = false;
     section("nothing sounds by itself", before);
+}
+
+// ---- metronome, practice click and tap tempo ----
+void checkMetronome(MainWindow& win, Studio& st) {
+    int before = fails;
+    st.eng.stop(); st.newProject(false);
+    struct Click { double at; float peak; };  // seconds
+    auto listen = [&](double seconds) {
+        std::vector<Click> out; std::vector<float> in(512, 0.f), o(512);
+        long n = 0, quiet = 5000, total = (long)(seconds * 48000);
+        while (n < total) {
+            st.eng.audioCallback(in.data(), o.data(), 256);
+            for (int i = 0; i < 256; i++, n++) {
+                float a = std::fabs(o[(size_t)i * 2]);
+                if (a > 0.01f) { if (quiet > 600) out.push_back({n / 48000.0, 0}); quiet = 0; } else quiet++;
+                if (!out.empty()) out.back().peak = std::max(out.back().peak, a);
+            }
+        }
+        return out;
+    };
+    auto even = [](const std::vector<Click>& c, double gap) {
+        for (size_t i = 1; i < c.size(); i++) if (std::fabs(c[i].at - c[i - 1].at - gap) > 0.004) return false;
+        return c.size() > 1;
+    };
+    Project& p = st.eng.proj;
+    auto song = [&](double seconds) { st.eng.stop(); listen(0.3); st.eng.seek(0); st.eng.play(); auto c = listen(seconds); st.eng.stop(); listen(0.3); return c; };
+    CHECK(song(1).empty());
+    p.metronome = true;
+    struct { int rate; size_t count; double gap; } rates[] = {{1, 8, 0.5}, {0, 4, 1}, {-1, 2, 2}, {2, 16, 0.25}, {3, 24, 1 / 6.0}, {4, 32, 0.125}};
+    float normal = 0;
+    for (auto& r : rates) { p.click.rate = r.rate; auto c = song(3.99); CHECK(c.size() == r.count && even(c, r.gap)); if (r.rate == 1 && !c.empty()) normal = c[0].peak; }
+    p.click.rate = 1; p.click.vol = 0.5f; { auto c = song(1); CHECK(!c.empty() && std::fabs(c[0].peak / normal - 0.5f) < 0.03f); }
+    p.click.vol = 1;
+    for (int k = 1; k < 3; k++) { p.click.sound = k; auto c = song(1.99); CHECK(c.size() == 4 && even(c, 0.5)); }
+    p.click.sound = 0;
+    st.setTimeSig(0, 3, 4); p.click.rate = -1; { auto c = song(5.9); CHECK(c.size() == 4 && even(c, 1.5)); }
+    st.setTimeSig(0, 4, 4); p.click = Metronome();
+    // practice: its own tempo, silent while the song plays, no movement of the song
+    p.metronome = false; p.click.tempo = 90; st.eng.seek(2);
+    st.eng.setPractice(true);
+    { auto c = listen(3.99); CHECK(c.size() == 6 && even(c, 60.0 / 90)); }
+    CHECK(std::fabs(st.eng.posBeats() - 2) < 1e-6 && st.eng.practiceTempo() == 90);
+    CHECK(song(1.5).empty());
+    p.click.rise = 10; p.click.riseBars = 1; p.click.tempo = 240; st.eng.setPractice(true);
+    listen(1.05); CHECK(st.eng.practiceTempo() == 250); listen(1); CHECK(st.eng.practiceTempo() == 260);
+    p.click.tempo = 0; p.click.rise = 0; st.eng.setPractice(true); { auto c = listen(1.99); CHECK(c.size() == 4 && even(c, 0.5)); }
+    st.eng.setPractice(false); listen(0.2); CHECK(listen(1).empty());
+    // tap tempo
+    auto taps = [&](std::initializer_list<double> t) { double r = 0; for (double x : t) r = st.tapBpm(x); return r; };
+    CHECK(taps({10000}) == 0 && taps({10500}) == 120 && taps({11000, 11500}) == 120);
+    CHECK(taps({12500, 13500}) == 60);           // another speed
+    CHECK(taps({20000}) == 0 && taps({20405, 20795, 21200}) == 150);  // a break, then not quite even
+    CHECK(taps({30000}) == 0 && taps({30050}) == 300);
+    // through the pads, as one undo step
+    MidiSlot keep = st.pads[0];
+    st.pads[0] = MidiSlot(); st.pads[0].type = 0; st.pads[0].num = 36; st.pads[0].ch = 9; st.pads[0].action = "tap"; st.persistMap = false;
+    QThread::msleep(5); st.tapBpm(1e12);  // forget the made-up times above
+    double old = p.tempo; bool could = st.canUndo();
+    for (int i = 0; i < 5; i++) { st.handleMidi(0, 9, 36, 100); st.handleMidi(1, 9, 36, 0); QThread::msleep(i == 4 ? 0 : 400); }
+    CHECK(p.tempo > 140 && p.tempo < 152 && std::fabs(p.tempo - old) > 1);
+    st.undo(); CHECK(p.tempo == old && st.canUndo() == could);
+    st.pads[0] = keep;
+    // the window
+    MetronomeDialog d(&st);
+    auto boxes = d.findChildren<TempoBox*>();
+    CHECK(boxes.size() == 2);
+    boxes[0]->setValue(92.5); CHECK(p.tempo == 92.5 && win.findChild<TempoBox*>()->value() == 92.5 && win.findChild<TempoBox*>()->text() == "92" + QLocale().decimalPoint() + "5 BPM");
+    boxes[1]->setValue(75); CHECK(p.click.tempo == 0);
+    for (auto* c : d.findChildren<QCheckBox*>()) if (c->text().contains("own tempo")) c->setChecked(true);
+    CHECK(p.click.tempo == 75);
+    for (auto* b : d.findChildren<QPushButton*>()) if (b->text().startsWith("Start")) { b->click(); CHECK(st.eng.practising() && b->text().startsWith("Stop")); b->click(); CHECK(!st.eng.practising()); break; }
+    st.undo(); CHECK(p.click.tempo == 0); st.redo(); CHECK(p.click.tempo == 75);
+    p.click = {3, 1, 0.6f, false, 101.5, 5, 8};
+    { Studio q; CHECK(q.deserialize(st.serialize()) && q.eng.proj.click == p.click); q.newProject(false); CHECK(q.eng.proj.click == Metronome() && !q.serialize().contains("\"click\"")); }
+    { Studio q; CHECK(q.deserialize("{\"tracks\":[],\"click\":{\"rate\":99,\"sound\":-4,\"volume\":1e9,\"tempo\":-5,\"rise\":-1,\"riseBars\":0}}"));
+      const Metronome& m = q.eng.proj.click; CHECK(m.rate == 4 && m.sound == 0 && m.vol == 1.5f && m.tempo == 0 && m.rise == 0 && m.riseBars == 1); }
+    st.newProject(false); st.dirty = false;
+    section("metronome and tap tempo", before);
+}
+
+// ---- copy and paste, duplicate, reverse, note tools ----
+void checkEditing(MainWindow& win, Studio& st) {
+    int before = fails;
+    st.eng.stop(); st.newProject(false);
+    QTemporaryDir dir;
+    auto* roll = win.findChild<PianoRoll*>();
+    auto region = [&](std::vector<Note> notes, double len = 4) {
+        Clip c; c.start = 4; c.len = c.contentLen = len; c.notes = std::move(notes);
+        { auto lk = st.lock(); st.track(0)->clips = {c}; }
+        st.commit(); st.selectTrack(0); st.selectClip(0, 0);
+    };
+    auto now = [&]() -> std::vector<Note>& { return st.track(0)->clips[0].notes; };
+    auto near = [](double a, double b) { return std::fabs(a - b) < 1e-6; };
+    // regions
+    region({{0, 1, 60}, {1, 1, 64}});
+    st.eng.seek(12); CHECK(st.copyRegion() && st.pasteRegion(st.eng.posBeats()) && st.pasteRegion(st.eng.posBeats()));
+    CHECK(st.track(0)->clips.size() == 3 && near(st.track(0)->clips[1].start, 12) && near(st.track(0)->clips[2].start, 16) && st.track(0)->clips[2].notes.size() == 2 && st.selClip == 2);
+    st.undo(); st.undo(); CHECK(st.track(0)->clips.size() == 1);
+    int au = st.addTrack(Track::Audio, QString()); st.commit(true); st.selectTrack(au);
+    CHECK(!st.pasteRegion(0) && st.track(au)->clips.empty());  // notes do not go onto an audio track
+    // audio: a rising ramp, so that direction and position can be read off
+    int n = 96000; std::vector<float> ramp((size_t)n);
+    for (int i = 0; i < n; i++) ramp[(size_t)i] = 0.9f * i / n;
+    std::string wav = dir.path().toStdString() + "/ramp.wav"; CHECK(writeAudio(wav, ramp, ramp, 48000));
+    QString err; CHECK(st.importAudio(QString::fromStdString(wav), au, 0, &err));
+    Clip* c = &st.track(au)->clips[0];
+    c->audioOffset = 0.25; c->len = c->contentLen = 2; st.commit();  // hears 0.25 s to 1.25 s
+    st.selectClip(au, 0);
+    auto at = [&](double sec) { const Clip& k = st.track(au)->clips[0]; return k.sound().L[(size_t)((k.audioOffset + sec) * 48000)]; };
+    float a = at(0.1), b = at(0.9);
+    CHECK(a < b && st.reverseRegion()); st.finishShaping();
+    CHECK(std::fabs(at(0.9) - a) < 0.001f && std::fabs(at(0.1) - b) < 0.001f);
+    { Studio q; CHECK(q.deserialize(st.serialize())); q.finishShaping(); const Clip& k = q.track(au)->clips[0]; CHECK(k.reversed && near(k.audioOffset, 0.75) && k.sound().L == st.track(au)->clips[0].sound().L); }
+    { auto lk = st.lock(); CHECK(st.track(au)->split(0, 1, 0.5)); st.track(au)->findJoins(0.5); }
+    CHECK(st.track(au)->clips.size() == 2 && st.track(au)->clips[0].joinR);
+    st.undo(); CHECK(!st.track(au)->clips[0].reversed); st.redo(); CHECK(st.track(au)->clips.size() == 1 && st.track(au)->clips[0].reversed); st.selectClip(au, 0);
+    CHECK(st.reverseRegion()); st.finishShaping(); CHECK(std::fabs(at(0.1) - a) < 0.001f && !st.track(au)->clips[0].isShaped());
+    CHECK(st.copyRegion()); st.eng.setTempo(60); CHECK(st.pasteRegion(8));
+    CHECK(near(st.track(au)->clips.back().len, 1) && near(st.track(au)->clips[0].len, 1));  // the same second at half the tempo
+    st.eng.setTempo(120);
+    // tracks
+    st.track(0)->vol = 0.42f; st.commit(true);
+    int tracks = st.trackCount(), d = st.duplicateTrack(0);
+    CHECK(d == 1 && st.trackCount() == tracks + 1 && st.track(1)->vol == 0.42f && st.track(1)->patch == st.track(0)->patch && st.track(1)->clips.size() == 1);
+    CHECK(st.track(1)->id != st.track(0)->id && st.track(1)->name == st.track(0)->name + " copy" && st.selTrack() == 1 && st.track(2)->type == Track::Audio);
+    st.track(1)->clips[0].notes[0].pitch = 99; CHECK(now()[0].pitch == 60);
+    st.undo(); CHECK(st.trackCount() == tracks);
+    // notes
+    roll->snap = 0.5;
+    region({{0, 0.4, 60}, {0.5, 0.4, 61}, {1, 0.4, 62}, {1.52, 0.4, 63}});
+    roll->swing(2 / 3.0); roll->swing(2 / 3.0);
+    CHECK(near(now()[0].start, 0) && near(now()[1].start, 2 / 3.0) && near(now()[2].start, 1) && near(now()[3].start, 5 / 3.0));
+    roll->swing(0.5); CHECK(near(now()[1].start, 0.5) && near(now()[3].start, 1.5));
+    roll->legato(); CHECK(near(now()[0].len, 0.5) && near(now()[3].len, 2.5));
+    { auto old = now(); roll->humanize(); bool moved = false; for (size_t i = 0; i < 4; i++) { moved |= !near(now()[i].start, old[i].start); CHECK(now()[i].start >= 0 && std::fabs(now()[i].start - old[i].start) < 0.0241 && std::fabs(now()[i].vel - old[i].vel) < 0.081f); } CHECK(moved); }
+    region({{0, 1, 60}, {2, 2, 62}});
+    roll->changeSpeed(2); CHECK(near(now()[1].start, 1) && near(now()[1].len, 1));
+    roll->changeSpeed(0.5); roll->changeSpeed(0.5); CHECK(near(now()[1].start, 4) && near(now()[1].len, 4) && near(st.track(0)->clips[0].len, 8));
+    region({{0, 1, 60}, {3, 1, 62}}); CHECK(st.reverseRegion() && near(now()[0].start, 3) && near(now()[1].start, 0));
+    const std::map<int, std::vector<int>> want{{1, {0, 2, 4, 5, 7, 9, 11}}, {2, {0, 2, 3, 5, 7, 8, 10}}, {3, {0, 2, 3, 5, 7, 8, 11}}, {4, {0, 2, 3, 5, 7, 9, 10}},
+        {5, {0, 2, 4, 5, 7, 9, 10}}, {6, {0, 2, 4, 7, 9}}, {7, {0, 3, 5, 7, 10}}, {8, {0, 3, 5, 6, 7, 10}}};
+    CHECK(PianoRoll::scales().size() == 9);
+    for (auto& w : want) for (int root = 0; root < 12; root++) for (int i = 0; i < 12; i++)
+        if (PianoRoll::inScale(48 + root + i, root, w.first) != (std::count(w.second.begin(), w.second.end(), i) > 0)) CHECK(!"scale");
+    st.eng.proj.scale = 1; st.eng.proj.scaleRoot = 2;  // D major
+    region({{0, 1, 60}, {1, 1, 65}, {2, 1, 62}, {3, 1, 0}});
+    roll->fitScale(); CHECK(now()[0].pitch == 59 && now()[1].pitch == 64 && now()[2].pitch == 62 && now()[3].pitch == 1);
+    { Studio q; CHECK(q.deserialize(st.serialize()) && q.eng.proj.scale == 1 && q.eng.proj.scaleRoot == 2); }
+    // copying notes: only the selected ones change or are copied
+    roll->snap = 0.25;
+    region({{1, 0.5, 60, 0.8f, true}, {1.3, 0.5, 64, 0.8f, true}, {2, 1, 67}});
+    roll->copyNotes(); st.eng.seek(6); roll->pasteNotes();
+    CHECK(now().size() == 5 && near(now()[3].start, 2) && near(now()[4].start, 2.3) && now()[4].sel && !now()[0].sel && near(st.eng.posBeats(), 7));
+    st.eng.seek(0); roll->pasteNotes(); CHECK(now().size() == 5);   // not inside the region
+    st.eng.seek(8); roll->pasteNotes(); CHECK(now().size() == 7 && near(st.track(0)->clips[0].len, 8));  // it grows by a bar
+    // the menu reaches the right thing
+    auto act = [&](const char* text) { for (auto* x : win.findChildren<QAction*>()) if (x->text() == text) { x->trigger(); return; } CHECK(!"no such menu entry"); };
+    win.activateWindow(); win.findChild<ArrangeView*>()->setFocus(); waitFor(20);
+    act("Copy"); st.eng.seek(20); act("Paste at Playhead"); CHECK(st.track(0)->clips.size() == 2 && near(st.track(0)->clips[1].start, 20));
+    act("Cut"); CHECK(st.track(0)->clips.size() == 1);
+    act("Duplicate Selected Track"); CHECK(st.trackCount() == tracks + 1);
+    st.newProject(false); st.dirty = false;
+    section("copying, reversing and note tools", before);
 }
