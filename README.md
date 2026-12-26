@@ -4,7 +4,7 @@
 
 # Tonewright Studio
 
-**Make music on Linux: play, record, arrange and mix in one friendly studio.**
+**Plug in. Play it. Play free.**
 
 [![build](https://github.com/el0dlo/tonewright/actions/workflows/build.yml/badge.svg)](https://github.com/el0dlo/tonewright/actions/workflows/build.yml)
 [![release](https://img.shields.io/github/v/release/el0dlo/tonewright?color=f5a524)](https://github.com/el0dlo/tonewright/releases/latest)
