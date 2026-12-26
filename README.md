@@ -11,7 +11,7 @@
 [![license](https://img.shields.io/badge/license-MIT-3ecf8e)](LICENSE)
 ![platform](https://img.shields.io/badge/platform-Linux-4f9cf5)
 
-[Download](https://github.com/el0dlo/tonewright/releases/latest) · [User guide](docs/USER_GUIDE.md) · [Report a problem](https://github.com/el0dlo/tonewright/issues)
+[Download](https://github.com/el0dlo/tonewright/releases/latest) · [User guide](https://github.com/el0dlo/tonewright/wiki) · [Report a problem](https://github.com/el0dlo/tonewright/issues)
 
 <img src="docs/images/controls.png" alt="The main window: sound library, tracks, timeline, instrument controls and keyboard">
 
@@ -28,7 +28,7 @@ packs to install.
 |---|---|
 | 🎹 **Instruments** | Piano, electric piano, organ, analog synth, plucked strings and drum kits. 34 ready-made sounds, playable on all 128 MIDI keys. |
 | 🎚️ **Sampler** | Load any WAV, FLAC, OGG or MP3 and play it across the keyboard, once or looped. |
-| 🎛️ **Effects** | EQ, compressor, reverb, tempo delay, chorus, amp drive, phaser, tremolo, auto filter, bitcrusher and limiter. |
+| 🎛️ **Effects** | 16 built in: EQ, compressor, reverb, tempo delay, chorus, amp drive, phaser, tremolo, noise gate, flanger, de-esser, stereo tool, transient shaper, bitcrusher, auto filter and limiter. |
 | 🔁 **Loops** | 61 original loops and melodies with preview and key selection. They arrive as notes you can edit. |
 | 🎙️ **Recording** | Record MIDI performances or your microphone, and drag samples straight into the timeline or onto an instrument. |
 | ✏️ **Editing** | Timeline with move, resize, loop, split, copy and reverse; piano roll with quantize, swing, humanise and scales; undo and redo. |
